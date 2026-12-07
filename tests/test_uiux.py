@@ -1,0 +1,212 @@
+# -*- coding: utf-8 -*-
+"""Standard-library unit test suite for AgentUiUxFramework (`uiux`)."""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import struct
+import tempfile
+import unittest
+import zlib
+from contextlib import redirect_stderr, redirect_stdout
+
+from uiux import cli, profile_resolver, selftest, spec_check, visual_parity
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _make_filtered_png_bytes(width, height, filter_type, rgba=False):
+    """Build a valid 8-bit RGB or RGBA PNG exercising a specific PNG scanline filter (0..4)."""
+    bpp = 4 if rgba else 3
+    color_type = 6 if rgba else 2
+    stride = width * bpp
+    prev = bytearray(stride)
+    raw = bytearray()
+    expected_rgb = []
+
+    for y in range(height):
+        line = bytearray()
+        for x in range(width):
+            r = (x * 17 + y * 31) & 255
+            g = (x * 9 + y * 53 + 40) & 255
+            b = (x * 41 + y * 7 + 90) & 255
+            expected_rgb.append((r, g, b))
+            if rgba:
+                line.extend((r, g, b, 255))
+            else:
+                line.extend((r, g, b))
+
+        encoded = bytearray(stride)
+        for i in range(stride):
+            left = line[i - bpp] if i >= bpp else 0
+            up = prev[i]
+            up_left = prev[i - bpp] if i >= bpp else 0
+            if filter_type == 0:
+                encoded[i] = line[i]
+            elif filter_type == 1:
+                encoded[i] = (line[i] - left) & 255
+            elif filter_type == 2:
+                encoded[i] = (line[i] - up) & 255
+            elif filter_type == 3:
+                encoded[i] = (line[i] - ((left + up) >> 1)) & 255
+            elif filter_type == 4:
+                encoded[i] = (line[i] - visual_parity._paeth(left, up, up_left)) & 255
+        raw.append(filter_type)
+        raw.extend(encoded)
+        prev = line
+
+    def chunk(tag, body):
+        crc = zlib.crc32(tag + body) & 0xFFFFFFFF
+        return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
+    idat = zlib.compress(bytes(raw), 6)
+    png = visual_parity.PNG_SIG + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b"")
+    return png, expected_rgb
+
+
+class SpecCheckTests(unittest.TestCase):
+    def test_canonical_frozen_spec_template_passes(self):
+        spec_path = REPO_ROOT / "framework" / "templates" / "frozen-ui-spec.md"
+        text = spec_path.read_text(encoding="utf-8")
+        rep = spec_check.verify_spec_text(text)
+        self.assertTrue(rep.ok, f"Template failed spec check: {rep}")
+
+    def test_vague_phrases_blocked_in_zh_and_en(self):
+        base = (REPO_ROOT / "framework" / "templates" / "frozen-ui-spec.md").read_text(encoding="utf-8")
+        rep_zh = spec_check.verify_spec_text(base + "\n按钮看着更高级一点，适当留白。\n")
+        self.assertFalse(rep_zh.ok)
+        self.assertGreaterEqual(len(rep_zh.vague_hits), 1)
+
+        rep_en = spec_check.verify_spec_text(base + "\nMake it pop and use appropriate whitespace.\n")
+        self.assertFalse(rep_en.ok)
+        self.assertGreaterEqual(len(rep_en.vague_hits), 1)
+
+    def test_negated_anti_pattern_lines_are_allowed(self):
+        base = (REPO_ROOT / "framework" / "templates" / "frozen-ui-spec.md").read_text(encoding="utf-8")
+        with_ban = base + "\n- 严禁写“更高级一点”或“适当留白”；Never use 'make it pop'.\n"
+        rep = spec_check.verify_spec_text(with_ban)
+        self.assertTrue(rep.ok, f"Negated warning line should not trigger vague hit: {rep}")
+
+
+class VisualParityTests(unittest.TestCase):
+    def test_stdlib_png_decoder_handles_all_five_filters_and_rgba(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for ftype in range(5):
+                for rgba in (False, True):
+                    png_bytes, expected = _make_filtered_png_bytes(16, 12, ftype, rgba=rgba)
+                    p = os.path.join(tmp, f"f_{ftype}_{int(rgba)}.png")
+                    with open(p, "wb") as fp:
+                        fp.write(png_bytes)
+                    w, h, got = visual_parity.read_png_rgb(p)
+                    self.assertEqual((w, h), (16, 12))
+                    self.assertEqual(got, expected)
+
+    def test_3x3_block_parity_catches_localized_corner_regression(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w, h = 90, 54
+            ref_px = [(((x * 13 + y * 7) % 200) + 28, ((x * 5 + y * 17) % 200) + 28, ((x * 11 + y * 3) % 200) + 28)
+                      for y in range(h) for x in range(w)]
+            cur_px = list(ref_px)
+            # Corrupt top-left block (row=0, col=0) around mean so global Pearson stays >0.75 while block (0,0) fails
+            for y in range(0, 18):
+                for x in range(0, 30):
+                    r, g, b = cur_px[y * w + x]
+                    cur_px[y * w + x] = (255 - r, 255 - g, 255 - b)
+
+            ref_p = os.path.join(tmp, "ref.png")
+            cur_p = os.path.join(tmp, "cur.png")
+            out_img = os.path.join(tmp, "diff.png")
+            out_json = os.path.join(tmp, "report.json")
+            visual_parity.write_png_rgb(ref_p, w, h, ref_px)
+            visual_parity.write_png_rgb(cur_p, w, h, cur_px)
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli.main(["parity", "--ref", ref_p, "--cur", cur_p, "--out-img", out_img, "--out-json", out_json])
+            self.assertEqual(rc, 1)
+            self.assertTrue(os.path.isfile(out_img))
+            with open(out_json, encoding="utf-8") as fp:
+                saved = json.load(fp)
+            self.assertFalse(saved["passed"])
+            self.assertGreater(saved["overall"]["pearson"], 0.75)
+            self.assertEqual((saved["worst_block"]["row"], saved["worst_block"]["col"]), (0, 0))
+
+
+class ProfileResolverTests(unittest.TestCase):
+    def _build_fixture(self, tmp):
+        proj = Path(tmp) / "client"
+        (proj / "Docs" / "Current").mkdir(parents=True)
+        (proj / "Docs" / "Current" / "project-fingerprint.md").write_text(
+            "# Project Fingerprint\nproject_id: sample- tactics\n", encoding="utf-8"
+        )
+        (proj / "AGENTS.md").write_text("# Rules\n", encoding="utf-8")
+        acc = Path(tmp) / "five-round.md"
+        acc_bytes = b"# Five Round System\n"
+        acc.write_bytes(acc_bytes)
+        sha = hashlib.sha256(acc_bytes).hexdigest()
+        return proj, acc, sha
+
+    def test_valid_profile_and_cli_roundtrip(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proj, acc, sha = self._build_fixture(tmp)
+            prof = proj / "Docs" / "Current" / "ui-profile.md"
+            payload = {
+                "project": "sample-tactics",
+                "fingerprint_marker": "project_id: sample- tactics",
+                "acceptance_sha256": sha,
+                "viewports": [[1920, 1080], [1280, 720]],
+                "entry": "Boot -> Lobby",
+                "project_rules": ["AGENTS.md"],
+                "legacy_rules": [],
+                "historical_evidence": [],
+            }
+            prof.write_text("# UI Profile\n```json\n" + json.dumps(payload) + "\n```\n", encoding="utf-8")
+
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli.main(["resolve-profile", "--profile", str(prof), "--acceptance", str(acc)])
+            self.assertEqual(rc, 0)
+            parsed = json.loads(buf.getvalue())
+            self.assertEqual(parsed["project"], "sample-tactics")
+
+    def test_fingerprint_mismatch_and_path_traversal_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proj, acc, sha = self._build_fixture(tmp)
+            outside = Path(tmp) / "outside.md"
+            outside.write_text("secret", encoding="utf-8")
+            prof = proj / "Docs" / "Current" / "ui-profile.md"
+
+            # 1) Wrong fingerprint marker
+            bad_fp = {
+                "project": "wrong",
+                "fingerprint_marker": "project_id: another-repo",
+                "acceptance_sha256": sha,
+                "viewports": [[1920, 1080]],
+                "entry": "Boot",
+                "project_rules": ["AGENTS.md"],
+            }
+            prof.write_text("# UI Profile\n```json\n" + json.dumps(bad_fp) + "\n```\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                profile_resolver.resolve_profile(prof, acc)
+
+            # 2) Path traversal outside project root
+            traversal = dict(bad_fp, fingerprint_marker="project_id: sample- tactics", project_rules=["../outside.md"])
+            prof.write_text("# UI Profile\n```json\n" + json.dumps(traversal) + "\n```\n", encoding="utf-8")
+            err_buf = io.StringIO()
+            with redirect_stderr(err_buf):
+                rc = cli.main(["resolve-profile", "--profile", str(prof), "--acceptance", str(acc)])
+            self.assertEqual(rc, 2)
+
+
+class SelftestSuiteTests(unittest.TestCase):
+    def test_selftest_exits_zero(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            rc = selftest.run_selftest(verbose=True)
+        self.assertEqual(rc, 0, buf.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

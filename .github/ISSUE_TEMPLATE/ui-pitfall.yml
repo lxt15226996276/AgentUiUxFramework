@@ -1,0 +1,46 @@
+name: "UI/UX Pitfall -> Machine Gate Proposal"
+description: "Report a real-world UI/UX defect shipped by an AI agent and propose a spec rule, R1 assertion, or parity check to catch it automatically."
+title: "[UI-Pitfall] <short defect summary>"
+labels: ["enhancement", "ui-gate"]
+body:
+  - type: dropdown
+    id: stack
+    attributes:
+      label: UI Stack / Engine
+      options:
+        - Unity uGUI / TextMeshPro
+        - Web / H5 / Canvas / Playwright
+        - WeChat / Mobile MiniGame
+        - Unreal UMG
+        - Godot Control
+        - Flutter / React Native
+        - Cross-Stack Spec / Visual Parity CLI
+    validations:
+      required: true
+  - type: dropdown
+    id: round
+    attributes:
+      label: Which Acceptance Round Should Catch It?
+      options:
+        - Stage A — Frozen Spec Linter (uux verify-spec)
+        - R1 — Engine / DOM Structural Assertion
+        - R2 — Multi-Viewport Pixel / Safe-Area Self-Check
+        - R3 — 3x3 Block-Wise Visual Parity (uux parity)
+        - R4 — Real-Entry Interaction / Temporal Motion Proof
+    validations:
+      required: true
+  - type: textarea
+    id: symptom
+    attributes:
+      label: Human-Visible Defect ("What looked broken on screen?")
+      description: Describe the visual bug without including private studio paths or proprietary art assets.
+      placeholder: "Example: Decorative full-screen vignette Image had RaycastTarget=true, blocking all clicks on the bottom toolbar while automated code build succeeded."
+    validations:
+      required: true
+  - type: textarea
+    id: invariant
+    attributes:
+      label: Proposed Machine Invariant ("How do we detect it deterministically?")
+      placeholder: "Example: Flag any non-Selectable Graphic with raycastTarget==true whose screen rect covers >25% of the viewport unless whitelisted as Bg_Dim* / Blocker*."
+    validations:
+      required: true

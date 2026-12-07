@@ -1,0 +1,30 @@
+# Ready-to-enable GitHub Actions CI workflow.
+# Copy to `.github/workflows/ci.yml` to run across Linux, Windows, and macOS on every push/PR:
+#   mkdir -p .github/workflows && cp docs/ci-workflow.example.yml .github/workflows/ci.yml
+
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+        python-version: ["3.11", "3.13"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run fault-injection self-tests & zero-PII scan
+        run: python uux.py selftest
+      - name: Lint canonical frozen UI spec template
+        run: python uux.py verify-spec framework/templates/frozen-ui-spec.md
+      - name: Run unit test suite
+        run: python -W error::ResourceWarning -W error::DeprecationWarning -m unittest discover -s tests -v

@@ -1,0 +1,46 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-uiux-framework"
+version = "0.1.0"
+description = "Spec-frozen, machine-verifiable UI/UX engineering and 5-round visual acceptance framework for AI coding agents (Unity uGUI & Web/MiniGame)."
+readme = "README.md"
+license = {text = "MIT"}
+requires-python = ">=3.10"
+authors = [
+  {name = "AISmartTree Contributors"}
+]
+keywords = [
+  "ai-agents",
+  "ui-ux",
+  "unity",
+  "ugui",
+  "visual-regression",
+  "design-tokens",
+  "guardrails",
+  "game-development"
+]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3 :: Only",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Topic :: Software Development :: Quality Assurance",
+  "Topic :: Games/Entertainment"
+]
+
+[project.optional-dependencies]
+pillow = ["Pillow>=10.0"]
+
+[project.scripts]
+uux = "uiux.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["uiux*"]
