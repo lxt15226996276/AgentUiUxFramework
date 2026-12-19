@@ -179,10 +179,43 @@ class VisualParityTests(unittest.TestCase):
             visual_parity.write_png_rgb(cur_p, w, h, shifted)
             ok_rep = visual_parity.compare_images(ref_p, cur_p, eval_w=w, eval_h=h)
             self.assertTrue(ok_rep["local_patch"]["passed"], ok_rep["local_patch"])
-            # Out-of-bounds critical region -> partial_coverage=True -> MUST fail
+            # Out-of-bounds integer AND float (-0.5) critical regions -> partial_coverage=True -> MUST fail
             bad_cr = visual_parity.compare_images(ref_p, ref_p, eval_w=w, eval_h=h, critical_regions=[{"name": "hud", "x": 500, "y": 0, "w": 20, "h": 20}])
             self.assertTrue(bad_cr["partial_coverage"])
             self.assertFalse(bad_cr["passed"])
+            bad_float = visual_parity.compare_images(ref_p, ref_p, eval_w=w, eval_h=h, critical_regions=[{"name": "neg", "x": -0.5, "y": 0, "w": 20, "h": 20}])
+            self.assertTrue(bad_float["partial_coverage"])
+            self.assertFalse(bad_float["passed"])
+
+    def test_2560x1440_12x12_red_marker_deletion_caught_natively(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w, h = 2560, 1440
+            # Fast synthetic 2560x1440 flat RGB PNG via Pillow or stdlib
+            row_a = bytes([235, 235, 235] * w)
+            base_buf = bytearray(row_a * h)
+            ref_buf = bytearray(base_buf)
+            for y in range(100, 112):
+                off = (y * w + 100) * 3
+                ref_buf[off:off + 36] = bytes([230, 30, 30] * 12)
+            def save_fast_png(path, buf):
+                raw = bytearray()
+                rb = w * 3
+                for yy in range(h):
+                    raw.append(0)
+                    raw.extend(buf[yy * rb:(yy + 1) * rb])
+                def ch(tag, d):
+                    return struct.pack(">I", len(d)) + tag + d + struct.pack(">I", zlib.crc32(tag + d) & 0xFFFFFFFF)
+                ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+                with open(path, "wb") as fp:
+                    fp.write(visual_parity.PNG_SIG + ch(b"IHDR", ihdr) + ch(b"IDAT", zlib.compress(bytes(raw), 1)) + ch(b"IEND", b""))
+            ref_p = os.path.join(tmp, "qhd_ref.png")
+            cur_p = os.path.join(tmp, "qhd_cur.png")
+            save_fast_png(ref_p, ref_buf)
+            save_fast_png(cur_p, base_buf)
+            rep = visual_parity.compare_images(ref_p, cur_p)
+            self.assertFalse(rep["passed"], "2560x1440 12x12 marker deletion MUST fail natively")
+            self.assertEqual(rep["local_patch"]["width"], 2560)
+            self.assertEqual(rep["local_patch"]["max_12x12_mismatch"], 144)
 
 
 class ProfileResolverTests(unittest.TestCase):

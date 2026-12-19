@@ -118,92 +118,137 @@ def _resize_nearest(width, height, pixels, dst_w, dst_h):
     return out
 
 
-def _load_native_rgb(path):
+def _load_native_bytes(path):
+    """Return (width, height, flat RGB bytes length w*h*3) for fast high-res native patch parity."""
     try:
         from PIL import Image  # optional enhancement
         with Image.open(path) as src:
             im = src.convert("RGB")
             w, h = im.size
-            raw = im.tobytes()
-            return w, h, [(raw[i], raw[i + 1], raw[i + 2]) for i in range(0, len(raw), 3)]
-    except ImportError:
-        return read_png_rgb(path)
-
-
-def _load_resized_rgb(path, eval_w, eval_h):
-    try:
-        from PIL import Image  # optional enhancement
-        resample = getattr(Image, "Resampling", Image).BILINEAR
-        with Image.open(path) as src:
-            im = src.convert("RGB").resize((eval_w, eval_h), resample)
-            raw = im.tobytes()
-            return [(raw[i], raw[i + 1], raw[i + 2]) for i in range(0, len(raw), 3)]
+            return w, h, im.tobytes()
     except ImportError:
         w, h, px = read_png_rgb(path)
-        return _resize_nearest(w, h, px, eval_w, eval_h)
+        buf = bytearray(w * h * 3)
+        idx = 0
+        for r, g, b in px:
+            buf[idx] = r
+            buf[idx + 1] = g
+            buf[idx + 2] = b
+            idx += 3
+        return w, h, bytes(buf)
 
 
-def _directional_patch_mismatch(src_px, dst_px, width, height, radius=2, channel_tol=48, patch_size=12):
-    """For each pixel in src_px, mark mismatched if every pixel in dst_px within +-radius has L-inf diff > channel_tol.
-    Uses a 2D integral image to find the worst patch_size x patch_size mismatch window in O(W*H).
+def _pixels_to_bytes(pixels):
+    buf = bytearray(len(pixels) * 3)
+    idx = 0
+    for r, g, b in pixels:
+        buf[idx] = r
+        buf[idx + 1] = g
+        buf[idx + 2] = b
+        idx += 3
+    return bytes(buf)
+
+
+def _directional_patch_mismatch_bytes(src_buf, dst_buf, width, height, radius=2, channel_tol=48, patch_size=12):
+    """Fast O(W*H) exact bidirectional +-radius patch mismatch detector on flat RGB bytes.
+    Skips byte-identical rows in C-speed memcmp, then runs an exact 2D integral image over the mismatched bounding box.
     """
     eff_patch = max(1, min(patch_size, width, height))
-    # Build 2D summed-area table row by row: sat[(y+1)*(w+1) + (x+1)]
-    stride = width + 1
-    sat = [0] * ((height + 1) * stride)
-    total_mismatched = 0
+    if src_buf == dst_buf:
+        return {"max_patch_mismatch": 0, "patch_size": eff_patch, "worst_box": [0, 0, eff_patch, eff_patch], "total_mismatched_pixels": 0}
+
+    row_bytes = width * 3
+    mismatches = []
+    min_x, min_y = width, height
+    max_x, max_y = -1, -1
+
     for y in range(height):
-        row_off = y * width
+        rb = y * row_bytes
+        re_ = rb + row_bytes
+        if src_buf[rb:re_] == dst_buf[rb:re_]:
+            continue
         y0 = 0 if y < radius else y - radius
         y1 = height - 1 if y + radius >= height else y + radius
-        row_acc = 0
-        sat_cur = (y + 1) * stride
-        sat_prev = y * stride
         for x in range(width):
-            sr, sg, sb = src_px[row_off + x]
-            # Fast center-pixel check first (covers ~98% of pixels in normal frames)
-            dr, dg, db = dst_px[row_off + x]
+            off = rb + x * 3
+            sr, sg, sb = src_buf[off], src_buf[off + 1], src_buf[off + 2]
+            dr, dg, db = dst_buf[off], dst_buf[off + 1], dst_buf[off + 2]
             if abs(sr - dr) <= channel_tol and abs(sg - dg) <= channel_tol and abs(sb - db) <= channel_tol:
-                matched = True
-            else:
-                matched = False
-                x0 = 0 if x < radius else x - radius
-                x1 = width - 1 if x + radius >= width else x + radius
-                for ny in range(y0, y1 + 1):
-                    nrow = ny * width
-                    for nx in range(x0, x1 + 1):
-                        nr, ng, nb = dst_px[nrow + nx]
-                        if abs(sr - nr) <= channel_tol and abs(sg - ng) <= channel_tol and abs(sb - nb) <= channel_tol:
-                            matched = True
-                            break
-                    if matched:
+                continue
+            matched = False
+            x0 = 0 if x < radius else x - radius
+            x1 = width - 1 if x + radius >= width else x + radius
+            for ny in range(y0, y1 + 1):
+                nbase = ny * row_bytes
+                for nx in range(x0, x1 + 1):
+                    no = nbase + nx * 3
+                    if (
+                        abs(sr - dst_buf[no]) <= channel_tol
+                        and abs(sg - dst_buf[no + 1]) <= channel_tol
+                        and abs(sb - dst_buf[no + 2]) <= channel_tol
+                    ):
+                        matched = True
                         break
+                if matched:
+                    break
             if not matched:
-                row_acc += 1
-                total_mismatched += 1
-            sat[sat_cur + x + 1] = sat[sat_prev + x + 1] + row_acc
+                mismatches.append((x, y))
+                if x < min_x:
+                    min_x = x
+                if x > max_x:
+                    max_x = x
+                if y < min_y:
+                    min_y = y
+                if y > max_y:
+                    max_y = y
+
+    if not mismatches:
+        return {"max_patch_mismatch": 0, "patch_size": eff_patch, "worst_box": [0, 0, eff_patch, eff_patch], "total_mismatched_pixels": 0}
+
+    # Exact 2D integral image over the minimal window-covering bounding box (mathematically identical to full frame!)
+    bx0 = max(0, min_x - eff_patch + 1)
+    by0 = max(0, min_y - eff_patch + 1)
+    bx1 = min(width, max_x + eff_patch)
+    by1 = min(height, max_y + eff_patch)
+    bw = bx1 - bx0
+    bh = by1 - by0
+    stride = bw + 1
+    grid = [0] * (bw * bh)
+    for mx, my in mismatches:
+        grid[(my - by0) * bw + (mx - bx0)] = 1
+    sat = [0] * ((bh + 1) * stride)
+    for gy in range(bh):
+        row_acc = 0
+        gbase = gy * bw
+        scur = (gy + 1) * stride
+        sprev = gy * stride
+        for gx in range(bw):
+            row_acc += grid[gbase + gx]
+            sat[scur + gx + 1] = sat[sprev + gx + 1] + row_acc
 
     max_count = 0
-    best_box = [0, 0, eff_patch, eff_patch]
-    for y in range(0, height - eff_patch + 1):
-        r0 = y * stride
-        r1 = (y + eff_patch) * stride
-        for x in range(0, width - eff_patch + 1):
-            cnt = sat[r1 + x + eff_patch] - sat[r0 + x + eff_patch] - sat[r1 + x] + sat[r0 + x]
+    best_box = [bx0, by0, eff_patch, eff_patch]
+    for gy in range(0, bh - eff_patch + 1):
+        r0 = gy * stride
+        r1 = (gy + eff_patch) * stride
+        for gx in range(0, bw - eff_patch + 1):
+            cnt = sat[r1 + gx + eff_patch] - sat[r0 + gx + eff_patch] - sat[r1 + gx] + sat[r0 + gx]
             if cnt > max_count:
                 max_count = cnt
-                best_box = [x, y, eff_patch, eff_patch]
+                best_box = [bx0 + gx, by0 + gy, eff_patch, eff_patch]
     return {
         "max_patch_mismatch": max_count,
         "patch_size": eff_patch,
         "worst_box": best_box,
-        "total_mismatched_pixels": total_mismatched,
+        "total_mismatched_pixels": len(mismatches),
     }
 
 
 def analyze_local_patch_parity(ref_px, cur_px, width, height, radius=2, channel_tol=48, patch_size=12, fail_threshold=72):
-    r2c = _directional_patch_mismatch(ref_px, cur_px, width, height, radius=radius, channel_tol=channel_tol, patch_size=patch_size)
-    c2r = _directional_patch_mismatch(cur_px, ref_px, width, height, radius=radius, channel_tol=channel_tol, patch_size=patch_size)
+    ref_buf = ref_px if isinstance(ref_px, (bytes, bytearray)) else _pixels_to_bytes(ref_px)
+    cur_buf = cur_px if isinstance(cur_px, (bytes, bytearray)) else _pixels_to_bytes(cur_px)
+    r2c = _directional_patch_mismatch_bytes(ref_buf, cur_buf, width, height, radius=radius, channel_tol=channel_tol, patch_size=patch_size)
+    c2r = _directional_patch_mismatch_bytes(cur_buf, ref_buf, width, height, radius=radius, channel_tol=channel_tol, patch_size=patch_size)
     worst_val = max(r2c["max_patch_mismatch"], c2r["max_patch_mismatch"])
     worst_dir = "ref_to_cur" if r2c["max_patch_mismatch"] >= c2r["max_patch_mismatch"] else "cur_to_ref"
     eff_patch = r2c["patch_size"]
@@ -257,6 +302,30 @@ def _crop_block(pixels, width, x0, y0, x1, y1):
     return out
 
 
+def _load_resized_rgb(path, eval_w, eval_h):
+    try:
+        from PIL import Image  # optional enhancement
+        resample = getattr(Image, "Resampling", Image).BILINEAR
+        with Image.open(path) as src:
+            im = src.convert("RGB").resize((eval_w, eval_h), resample)
+            raw = im.tobytes()
+            return [(raw[i], raw[i + 1], raw[i + 2]) for i in range(0, len(raw), 3)]
+    except ImportError:
+        w, h, px = read_png_rgb(path)
+        return _resize_nearest(w, h, px, eval_w, eval_h)
+
+
+def _crop_bytes_as_pixels(buf, width, x0, y0, x1, y1):
+    out = []
+    row_bytes = width * 3
+    for y in range(y0, y1):
+        base = y * row_bytes
+        for x in range(x0, x1):
+            o = base + x * 3
+            out.append((buf[o], buf[o + 1], buf[o + 2]))
+    return out
+
+
 def compare_images(ref_path, cur_path, side_by_side_out="", json_out="",
                    eval_w=360, eval_h=204, min_overall=0.75, min_block=0.60,
                    patch_radius=2, patch_channel_tol=48, patch_size=12, patch_fail_threshold=72,
@@ -277,36 +346,36 @@ def compare_images(ref_path, cur_path, side_by_side_out="", json_out="",
             if worst is None or cell["pearson"] < worst["pearson"]:
                 worst = cell
 
-    # Bidirectional +-2px local patch gate on native resolution when dimensions match (up to 2.5M px), else eval resolution
-    rw, rh, ref_native = _load_native_rgb(ref_path)
-    cw, ch, cur_native = _load_native_rgb(cur_path)
-    if (rw, rh) == (cw, ch) and (rw * rh) <= 2_500_000:
-        lp_w, lp_h, lp_ref, lp_cur = rw, rh, ref_native, cur_native
+    # Bidirectional +-2px local patch gate natively up to 4K+ (10M px) when dimensions match (covers 2560x1440 & 3840x2160!)
+    rw, rh, ref_native_buf = _load_native_bytes(ref_path)
+    cw, ch, cur_native_buf = _load_native_bytes(cur_path)
+    if (rw, rh) == (cw, ch) and (rw * rh) <= 10_000_000:
+        lp_w, lp_h, lp_ref_buf, lp_cur_buf = rw, rh, ref_native_buf, cur_native_buf
     else:
-        lp_w, lp_h, lp_ref, lp_cur = eval_w, eval_h, ref_px, cur_px
+        lp_w, lp_h, lp_ref_buf, lp_cur_buf = eval_w, eval_h, _pixels_to_bytes(ref_px), _pixels_to_bytes(cur_px)
     local_patch = analyze_local_patch_parity(
-        lp_ref, lp_cur, lp_w, lp_h,
+        lp_ref_buf, lp_cur_buf, lp_w, lp_h,
         radius=patch_radius, channel_tol=patch_channel_tol,
         patch_size=patch_size, fail_threshold=patch_fail_threshold,
     )
 
-    # Optional named critical regions: any out-of-bounds/skipped critical region marks PARTIAL_COVERAGE and fails!
+    # Optional named critical regions: strict int bounds (reject float like -0.5!), any out-of-bounds/skipped -> PARTIAL_COVERAGE FAIL!
     cr_results = []
     cr_skipped = []
     cr_failed = []
     if critical_regions:
         for idx, spec in enumerate(critical_regions):
             name = str(spec.get("name") or f"region_{idx}")
-            try:
-                rx, ry, rwidth, rheight = int(spec["x"]), int(spec["y"]), int(spec["w"]), int(spec["h"])
-            except Exception:
-                cr_skipped.append({"name": name, "reason": "invalid_bounds"})
+            raw_vals = [spec.get("x"), spec.get("y"), spec.get("w"), spec.get("h")]
+            if not all(type(v) is int for v in raw_vals):
+                cr_skipped.append({"name": name, "reason": f"non_int_bounds({raw_vals!r})"})
                 continue
+            rx, ry, rwidth, rheight = raw_vals
             if rwidth <= 0 or rheight <= 0 or rx < 0 or ry < 0 or rx + rwidth > lp_w or ry + rheight > lp_h:
                 cr_skipped.append({"name": name, "reason": f"out_of_bounds({rx},{ry},{rwidth},{rheight} vs {lp_w}x{lp_h})"})
                 continue
-            a_cr = _crop_block(lp_ref, lp_w, rx, ry, rx + rwidth, ry + rheight)
-            b_cr = _crop_block(lp_cur, lp_w, rx, ry, rx + rwidth, ry + rheight)
+            a_cr = _crop_bytes_as_pixels(lp_ref_buf, lp_w, rx, ry, rx + rwidth, ry + rheight)
+            b_cr = _crop_bytes_as_pixels(lp_cur_buf, lp_w, rx, ry, rx + rwidth, ry + rheight)
             cm = region_metrics(a_cr, b_cr)
             cp = analyze_local_patch_parity(
                 a_cr, b_cr, rwidth, rheight,
