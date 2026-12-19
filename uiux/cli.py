@@ -18,14 +18,19 @@ def main(argv=None):
 
     sp = sub.add_parser("verify-spec", help="lint a frozen UI/UX spec for 7 required sections, numeric tokens & zero vague words")
     sp.add_argument("path")
+    sp.add_argument("--replicate", action="store_true", help="enforce 1:1 replication baseline PNG and 4-soul coverage (chrome/motion/VFX/audio)")
 
-    pa = sub.add_parser("parity", help="compute full-frame + 3x3 block-wise Pearson/MAE visual parity")
+    pa = sub.add_parser("parity", help="compute full-frame + 3x3 block-wise Pearson/MAE + local 12x12 patch visual parity")
     pa.add_argument("--ref", required=True, help="reference screenshot (PNG)")
     pa.add_argument("--cur", required=True, help="current runtime screenshot (PNG)")
     pa.add_argument("--out-img", default="", help="optional side-by-side comparison PNG path")
     pa.add_argument("--out-json", default="", help="optional JSON report path")
     pa.add_argument("--min-overall", type=float, default=0.75)
     pa.add_argument("--min-block", type=float, default=0.60)
+    pa.add_argument("--patch-size", type=int, default=12)
+    pa.add_argument("--patch-tol", type=int, default=48)
+    pa.add_argument("--patch-fail-threshold", type=int, default=72)
+    pa.add_argument("--critical-regions", default="", help="optional JSON file of critical regions [{name,x,y,w,h}]")
 
     pr = sub.add_parser("resolve-profile", help="verify project ui-profile.md against fingerprint and acceptance SHA-256")
     pr.add_argument("--profile", required=True)
@@ -36,18 +41,27 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.cmd == "verify-spec":
         with open(a.path, encoding="utf-8-sig") as f:
-            rep = spec_check.verify_spec_text(f.read())
-        print(json.dumps({
+            rep = spec_check.verify_spec_text(f.read(), replicate=a.replicate)
+        payload = {
             "ok": rep.ok,
             "missing_sections": rep.missing_sections,
             "missing_metrics": rep.missing_metrics,
             "vague_hits": rep.vague_hits,
-        }, ensure_ascii=False, indent=2))
+        }
+        if a.replicate:
+            payload["missing_replicate_checks"] = rep.missing_replicate_checks
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0 if rep.ok else 1
     if a.cmd == "parity":
+        cr = None
+        if a.critical_regions:
+            with open(a.critical_regions, encoding="utf-8") as f:
+                cr = json.load(f)
         rep = visual_parity.compare_images(
             a.ref, a.cur, side_by_side_out=a.out_img, json_out=a.out_json,
             min_overall=a.min_overall, min_block=a.min_block,
+            patch_size=a.patch_size, patch_channel_tol=a.patch_tol,
+            patch_fail_threshold=a.patch_fail_threshold, critical_regions=cr,
         )
         print(json.dumps(rep, ensure_ascii=False, indent=2))
         return 0 if rep["passed"] else 1

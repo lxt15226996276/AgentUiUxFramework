@@ -118,6 +118,18 @@ def _resize_nearest(width, height, pixels, dst_w, dst_h):
     return out
 
 
+def _load_native_rgb(path):
+    try:
+        from PIL import Image  # optional enhancement
+        with Image.open(path) as src:
+            im = src.convert("RGB")
+            w, h = im.size
+            raw = im.tobytes()
+            return w, h, [(raw[i], raw[i + 1], raw[i + 2]) for i in range(0, len(raw), 3)]
+    except ImportError:
+        return read_png_rgb(path)
+
+
 def _load_resized_rgb(path, eval_w, eval_h):
     try:
         from PIL import Image  # optional enhancement
@@ -129,6 +141,86 @@ def _load_resized_rgb(path, eval_w, eval_h):
     except ImportError:
         w, h, px = read_png_rgb(path)
         return _resize_nearest(w, h, px, eval_w, eval_h)
+
+
+def _directional_patch_mismatch(src_px, dst_px, width, height, radius=2, channel_tol=48, patch_size=12):
+    """For each pixel in src_px, mark mismatched if every pixel in dst_px within +-radius has L-inf diff > channel_tol.
+    Uses a 2D integral image to find the worst patch_size x patch_size mismatch window in O(W*H).
+    """
+    eff_patch = max(1, min(patch_size, width, height))
+    # Build 2D summed-area table row by row: sat[(y+1)*(w+1) + (x+1)]
+    stride = width + 1
+    sat = [0] * ((height + 1) * stride)
+    total_mismatched = 0
+    for y in range(height):
+        row_off = y * width
+        y0 = 0 if y < radius else y - radius
+        y1 = height - 1 if y + radius >= height else y + radius
+        row_acc = 0
+        sat_cur = (y + 1) * stride
+        sat_prev = y * stride
+        for x in range(width):
+            sr, sg, sb = src_px[row_off + x]
+            # Fast center-pixel check first (covers ~98% of pixels in normal frames)
+            dr, dg, db = dst_px[row_off + x]
+            if abs(sr - dr) <= channel_tol and abs(sg - dg) <= channel_tol and abs(sb - db) <= channel_tol:
+                matched = True
+            else:
+                matched = False
+                x0 = 0 if x < radius else x - radius
+                x1 = width - 1 if x + radius >= width else x + radius
+                for ny in range(y0, y1 + 1):
+                    nrow = ny * width
+                    for nx in range(x0, x1 + 1):
+                        nr, ng, nb = dst_px[nrow + nx]
+                        if abs(sr - nr) <= channel_tol and abs(sg - ng) <= channel_tol and abs(sb - nb) <= channel_tol:
+                            matched = True
+                            break
+                    if matched:
+                        break
+            if not matched:
+                row_acc += 1
+                total_mismatched += 1
+            sat[sat_cur + x + 1] = sat[sat_prev + x + 1] + row_acc
+
+    max_count = 0
+    best_box = [0, 0, eff_patch, eff_patch]
+    for y in range(0, height - eff_patch + 1):
+        r0 = y * stride
+        r1 = (y + eff_patch) * stride
+        for x in range(0, width - eff_patch + 1):
+            cnt = sat[r1 + x + eff_patch] - sat[r0 + x + eff_patch] - sat[r1 + x] + sat[r0 + x]
+            if cnt > max_count:
+                max_count = cnt
+                best_box = [x, y, eff_patch, eff_patch]
+    return {
+        "max_patch_mismatch": max_count,
+        "patch_size": eff_patch,
+        "worst_box": best_box,
+        "total_mismatched_pixels": total_mismatched,
+    }
+
+
+def analyze_local_patch_parity(ref_px, cur_px, width, height, radius=2, channel_tol=48, patch_size=12, fail_threshold=72):
+    r2c = _directional_patch_mismatch(ref_px, cur_px, width, height, radius=radius, channel_tol=channel_tol, patch_size=patch_size)
+    c2r = _directional_patch_mismatch(cur_px, ref_px, width, height, radius=radius, channel_tol=channel_tol, patch_size=patch_size)
+    worst_val = max(r2c["max_patch_mismatch"], c2r["max_patch_mismatch"])
+    worst_dir = "ref_to_cur" if r2c["max_patch_mismatch"] >= c2r["max_patch_mismatch"] else "cur_to_ref"
+    eff_patch = r2c["patch_size"]
+    eff_thresh = min(fail_threshold, eff_patch * eff_patch)
+    return {
+        "passed": worst_val < eff_thresh,
+        "width": width,
+        "height": height,
+        "radius": radius,
+        "channel_tol": channel_tol,
+        "patch_size": eff_patch,
+        "fail_threshold": eff_thresh,
+        "max_12x12_mismatch": worst_val,
+        "worst_direction": worst_dir,
+        "ref_to_cur": r2c,
+        "cur_to_ref": c2r,
+    }
 
 
 def region_metrics(a_pixels, b_pixels):
@@ -166,7 +258,9 @@ def _crop_block(pixels, width, x0, y0, x1, y1):
 
 
 def compare_images(ref_path, cur_path, side_by_side_out="", json_out="",
-                   eval_w=360, eval_h=204, min_overall=0.75, min_block=0.60):
+                   eval_w=360, eval_h=204, min_overall=0.75, min_block=0.60,
+                   patch_radius=2, patch_channel_tol=48, patch_size=12, patch_fail_threshold=72,
+                   critical_regions=None):
     ref_px = _load_resized_rgb(ref_path, eval_w, eval_h)
     cur_px = _load_resized_rgb(cur_path, eval_w, eval_h)
     overall = region_metrics(ref_px, cur_px)
@@ -183,13 +277,77 @@ def compare_images(ref_path, cur_path, side_by_side_out="", json_out="",
             if worst is None or cell["pearson"] < worst["pearson"]:
                 worst = cell
 
-    passed = overall["pearson"] >= min_overall and worst["pearson"] >= min_block
+    # Bidirectional +-2px local patch gate on native resolution when dimensions match (up to 2.5M px), else eval resolution
+    rw, rh, ref_native = _load_native_rgb(ref_path)
+    cw, ch, cur_native = _load_native_rgb(cur_path)
+    if (rw, rh) == (cw, ch) and (rw * rh) <= 2_500_000:
+        lp_w, lp_h, lp_ref, lp_cur = rw, rh, ref_native, cur_native
+    else:
+        lp_w, lp_h, lp_ref, lp_cur = eval_w, eval_h, ref_px, cur_px
+    local_patch = analyze_local_patch_parity(
+        lp_ref, lp_cur, lp_w, lp_h,
+        radius=patch_radius, channel_tol=patch_channel_tol,
+        patch_size=patch_size, fail_threshold=patch_fail_threshold,
+    )
+
+    # Optional named critical regions: any out-of-bounds/skipped critical region marks PARTIAL_COVERAGE and fails!
+    cr_results = []
+    cr_skipped = []
+    cr_failed = []
+    if critical_regions:
+        for idx, spec in enumerate(critical_regions):
+            name = str(spec.get("name") or f"region_{idx}")
+            try:
+                rx, ry, rwidth, rheight = int(spec["x"]), int(spec["y"]), int(spec["w"]), int(spec["h"])
+            except Exception:
+                cr_skipped.append({"name": name, "reason": "invalid_bounds"})
+                continue
+            if rwidth <= 0 or rheight <= 0 or rx < 0 or ry < 0 or rx + rwidth > lp_w or ry + rheight > lp_h:
+                cr_skipped.append({"name": name, "reason": f"out_of_bounds({rx},{ry},{rwidth},{rheight} vs {lp_w}x{lp_h})"})
+                continue
+            a_cr = _crop_block(lp_ref, lp_w, rx, ry, rx + rwidth, ry + rheight)
+            b_cr = _crop_block(lp_cur, lp_w, rx, ry, rx + rwidth, ry + rheight)
+            cm = region_metrics(a_cr, b_cr)
+            cp = analyze_local_patch_parity(
+                a_cr, b_cr, rwidth, rheight,
+                radius=patch_radius, channel_tol=patch_channel_tol,
+                patch_size=min(patch_size, rwidth, rheight),
+                fail_threshold=min(patch_fail_threshold, max(1, (min(patch_size, rwidth, rheight) ** 2) // 2)),
+            )
+            c_ok = cm["pearson"] >= min_block and cp["passed"]
+            entry = {"name": name, "bounds": [rx, ry, rwidth, rheight], "passed": c_ok, **cm, "max_patch_mismatch": cp["max_12x12_mismatch"]}
+            cr_results.append(entry)
+            if not c_ok:
+                cr_failed.append(name)
+
+    partial_coverage = bool(cr_skipped)
+    passed = (
+        overall["pearson"] >= min_overall
+        and worst["pearson"] >= min_block
+        and local_patch["passed"]
+        and not partial_coverage
+        and not cr_failed
+    )
     report = {
         "passed": passed,
-        "thresholds": {"min_overall_pearson": min_overall, "min_block_pearson": min_block},
+        "partial_coverage": partial_coverage,
+        "thresholds": {
+            "min_overall_pearson": min_overall,
+            "min_block_pearson": min_block,
+            "patch_radius": patch_radius,
+            "patch_channel_tol": patch_channel_tol,
+            "patch_size": patch_size,
+            "patch_fail_threshold": patch_fail_threshold,
+        },
         "overall": overall,
         "worst_block": worst,
+        "local_patch": local_patch,
         "blocks_3x3": grid,
+        "critical_regions": {
+            "checked": cr_results,
+            "skipped": cr_skipped,
+            "failed": cr_failed,
+        },
     }
 
     if side_by_side_out:

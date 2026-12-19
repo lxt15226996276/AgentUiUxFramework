@@ -2,6 +2,12 @@
 
 > Validate before handing off to implementation: `python uux.py verify-spec <this-file.md>`
 
+## 0. Replication Source Baseline (replication tasks only)
+- **Mandatory visual baseline**: attach the ORIGINAL rendered reference image(s) (live capture, or a 1:1 atlas-composited reconstruction) of every replicated panel/HUD as `ref/*.png`. Coordinate/JSON truth alone supports structural checks — it is **not** an acceptance baseline for art fidelity.
+- **Art sourcing**: all base plates, frames, icons, bars and badges MUST come from the source project's atlas slices or original assets. Procedural solid-color `Paint + Edges()` plates standing in for original chrome are a **P0 rejection** (full-screen modal dimmers and masks exempt).
+- **Parity reference**: the R3 `--ref` image MUST be the original rendering (or atlas composite), never the new project's own earlier screenshot.
+- **Compromise disclosure = escalation**: any deviation (reused icons, simplified plates, code-drawn placeholders) is frozen into this spec with an explicit reviewer ruling **before** construction; undisclosed deviations found at review are automatic rejections.
+
 ## 1. Canvas & Safe-Area Adaptation
 - **Reference Resolution**: `1920x1080` (`ScaleWithScreenSize`, `matchWidthOrHeight = 0.5`)
 - **Required Test Viewports**: `1920x1080` (16:9 baseline), `1280x720` (compact), `2340x1080` (ultrawide safe-area)

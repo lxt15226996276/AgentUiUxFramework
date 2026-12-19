@@ -89,6 +89,20 @@ class SpecCheckTests(unittest.TestCase):
         rep = spec_check.verify_spec_text(with_ban)
         self.assertTrue(rep.ok, f"Negated warning line should not trigger vague hit: {rep}")
 
+    def test_replicate_mode_requires_visual_png_and_four_souls(self):
+        base = (REPO_ROOT / "framework" / "templates" / "frozen-ui-spec.md").read_text(encoding="utf-8")
+        # Strip any .png references and audio/vfx cues to simulate a JSON-only blind port spec
+        json_only = base.replace(".png", ".json").replace("粒子", "组件").replace("particle", "node").replace("音效", "日志").replace("audio", "log").replace("shadow", "tint").replace("阴影", "色值")
+        rep_fail = spec_check.verify_spec_text(json_only, replicate=True)
+        self.assertFalse(rep_fail.ok)
+        self.assertIn("visual_reference_png", rep_fail.missing_replicate_checks)
+
+        rep_ok = spec_check.verify_spec_text(
+            base + "\n- 原版参考图: orig-composite-1080p.png\n- 图集底板 / 动效 / 粒子特效 / 音效与阴影: 已齐备\n",
+            replicate=True,
+        )
+        self.assertTrue(rep_ok.ok, f"Complete replicate spec should pass: {rep_ok}")
+
 
 class VisualParityTests(unittest.TestCase):
     def test_stdlib_png_decoder_handles_all_five_filters_and_rgba(self):
@@ -132,6 +146,43 @@ class VisualParityTests(unittest.TestCase):
             self.assertFalse(saved["passed"])
             self.assertGreater(saved["overall"]["pearson"], 0.75)
             self.assertEqual((saved["worst_block"]["row"], saved["worst_block"]["col"]), (0, 0))
+
+    def test_12x12_red_marker_deletion_caught_on_light_and_dark_checkerboards(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w, h = 360, 204
+            for label, c0, c1 in (("light", (235, 235, 235), (195, 195, 195)), ("dark", (28, 32, 42), (56, 62, 76))):
+                base_px = [c0 if ((x // 12 + y // 12) % 2 == 0) else c1 for y in range(h) for x in range(w)]
+                ref_px = list(base_px)
+                for y in range(24, 36):
+                    for x in range(24, 36):
+                        ref_px[y * w + x] = (230, 30, 30)
+                ref_p = os.path.join(tmp, f"{label}_ref.png")
+                cur_p = os.path.join(tmp, f"{label}_cur.png")
+                visual_parity.write_png_rgb(ref_p, w, h, ref_px)
+                visual_parity.write_png_rgb(cur_p, w, h, base_px)
+                rep = visual_parity.compare_images(ref_p, cur_p, eval_w=w, eval_h=h)
+                # 3x3 Pearson alone stays well above default gates (0.75 / 0.60), proving local_patch catches what Pearson missed!
+                self.assertGreaterEqual(rep["overall"]["pearson"], 0.75, label)
+                self.assertGreaterEqual(rep["worst_block"]["pearson"], 0.60, label)
+                self.assertFalse(rep["passed"], f"{label} 12x12 marker deletion MUST fail")
+                self.assertFalse(rep["local_patch"]["passed"], label)
+                self.assertEqual(rep["local_patch"]["max_12x12_mismatch"], 144, label)
+
+    def test_1px_shift_passes_and_skipped_critical_region_fails(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w, h = 180, 120
+            ref_px = [((220, 220, 220) if ((x // 12 + y // 12) % 2 == 0) else (180, 180, 180)) for y in range(h) for x in range(w)]
+            shifted = [ref_px[y * w + max(0, x - 1)] for y in range(h) for x in range(w)]
+            ref_p = os.path.join(tmp, "s_ref.png")
+            cur_p = os.path.join(tmp, "s_cur.png")
+            visual_parity.write_png_rgb(ref_p, w, h, ref_px)
+            visual_parity.write_png_rgb(cur_p, w, h, shifted)
+            ok_rep = visual_parity.compare_images(ref_p, cur_p, eval_w=w, eval_h=h)
+            self.assertTrue(ok_rep["local_patch"]["passed"], ok_rep["local_patch"])
+            # Out-of-bounds critical region -> partial_coverage=True -> MUST fail
+            bad_cr = visual_parity.compare_images(ref_p, ref_p, eval_w=w, eval_h=h, critical_regions=[{"name": "hud", "x": 500, "y": 0, "w": 20, "h": 20}])
+            self.assertTrue(bad_cr["partial_coverage"])
+            self.assertFalse(bad_cr["passed"])
 
 
 class ProfileResolverTests(unittest.TestCase):

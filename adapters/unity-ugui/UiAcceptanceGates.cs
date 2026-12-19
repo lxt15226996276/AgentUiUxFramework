@@ -42,6 +42,83 @@ namespace AgentUiUx.EditorTests
             Assert.IsEmpty(issues, "Image.Type.Sliced requires a Sprite with nonzero 9-slice border:\n" + string.Join("\n", issues));
         }
 
+        // Replication-mode gate: set true when the project replicates an original UI that has real art baselines.
+        // Generic green-field projects may keep this false (sprite-less colored bars are legitimate there).
+        private static readonly bool BanSpritelessOpaquePlates = false;
+
+        [Test]
+        public void R1_SpritelessOpaquePlates_BannedAsPanelChrome()
+        {
+            if (!BanSpritelessOpaquePlates) Assert.Ignore("Enable BanSpritelessOpaquePlates for replication-mode projects.");
+            var roots = ExistingFolders(PrefabRoots);
+            if (roots.Length == 0) Assert.Ignore("No configured UI prefab folders found yet.");
+
+            var issues = new List<string>();
+            foreach (string guid in AssetDatabase.FindAssets("t:Prefab", roots))
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                if (prefab == null) continue;
+                foreach (var img in prefab.GetComponentsInChildren<Image>(true))
+                {
+                    if (img.sprite != null) continue;
+                    if (img.color.a < 0.02f) continue;
+                    if (img.GetComponent<Selectable>() != null) continue;
+                    string n = img.transform.name;
+                    if (n.IndexOf("Dim", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        n.IndexOf("Mask", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        n.IndexOf("Blocker", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                    var rt = img.rectTransform;
+                    float plateArea = rt.rect.width * rt.rect.height;
+                    if (plateArea >= 40000f) // >= ~200x200px plate standing in for original chrome
+                        issues.Add($"{path} :: {AnimationUtility.CalculateTransformPath(rt, prefab.transform)} ({rt.rect.width:F0}x{rt.rect.height:F0} {img.color})");
+                }
+            }
+            Assert.IsEmpty(issues, "Opaque sprite-less plates >= ~200x200 used as panel chrome/backgrounds are banned in replication mode — use original atlas slices:\n" + string.Join("\n", issues));
+        }
+
+        // Replication-mode gate: set true when sibling skill/action slots must display distinct hero/item icons.
+        private static readonly bool BanDuplicateSiblingActionSprites = false;
+
+        [Test]
+        public void R1_SiblingActionSlots_MustNotShareDuplicatePlaceholderSprite()
+        {
+            if (!BanDuplicateSiblingActionSprites) Assert.Ignore("Enable BanDuplicateSiblingActionSprites for replication-mode projects.");
+            var roots = ExistingFolders(PrefabRoots);
+            if (roots.Length == 0) Assert.Ignore("No configured UI prefab folders found yet.");
+
+            var issues = new List<string>();
+            foreach (string guid in AssetDatabase.FindAssets("t:Prefab", roots))
+            {
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                if (prefab == null) continue;
+                var slotGroups = new Dictionary<Transform, List<(string slotName, Sprite sprite)>>();
+                foreach (var btn in prefab.GetComponentsInChildren<Button>(true))
+                {
+                    string bn = btn.name;
+                    if (bn.IndexOf("Skill", StringComparison.OrdinalIgnoreCase) < 0 &&
+                        bn.IndexOf("Action", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    var icon = btn.GetComponentsInChildren<Image>(true)
+                        .FirstOrDefault(i => i.gameObject != btn.gameObject &&
+                                             i.name.IndexOf("Icon", StringComparison.OrdinalIgnoreCase) >= 0 &&
+                                             i.sprite != null);
+                    if (icon == null || btn.transform.parent == null) continue;
+                    if (!slotGroups.TryGetValue(btn.transform.parent, out var list))
+                        slotGroups[btn.transform.parent] = list = new List<(string, Sprite)>();
+                    list.Add((bn, icon.sprite));
+                }
+                foreach (var kv in slotGroups)
+                {
+                    if (kv.Value.Count < 2) continue;
+                    var dups = kv.Value.GroupBy(x => x.sprite).Where(g => g.Count() > 1);
+                    foreach (var g in dups)
+                        issues.Add($"{path} :: parent={kv.Key.name} duplicate sprite '{g.Key.name}' on [{string.Join(", ", g.Select(x => x.slotName))}]");
+                }
+            }
+            Assert.IsEmpty(issues, "Sibling skill/action slots must not reuse duplicate placeholder icons in replication mode:\n" + string.Join("\n", issues));
+        }
+
         [Test]
         public void R1_UiParticles_MustHaveMainTexture_AndHierarchyScaling()
         {

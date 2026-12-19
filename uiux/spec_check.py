@@ -38,6 +38,16 @@ NUMERIC_SIGNALS = [
 
 NEGATED_CONTEXT = re.compile(r"(禁止|严禁|不得|禁用|避免|forbid|ban|never use|avoid|anti-pattern)", re.I)
 
+# Extra strict gates for `--replicate` specs (1:1 port / remake of an existing game or app):
+# Prevents JSON-only blind ports and silent dropping of art chrome, motion, VFX/shaders, or audio/typography.
+REPLICATE_SIGNALS = [
+    ("visual_reference_png", re.compile(r"[^\s`\"']+\.png\b", re.I)),
+    ("chrome_original_atlas", re.compile(r"图集|底板|切图|外框|sprite|atlas|chrome|frame|MISSING|N/A", re.I)),
+    ("motion_tween_anim", re.compile(r"动效|动画|折叠|缩放|曲线|tween|anim|easing|MISSING|N/A", re.I)),
+    ("vfx_or_shader", re.compile(r"粒子|特效|shader|置灰|流光|particle|vfx|grayscale|MISSING|N/A", re.I)),
+    ("audio_or_artfont", re.compile(r"音效|音频|艺术字|描边|阴影|audio|sfx|sound|outline|shadow|MISSING|N/A", re.I)),
+]
+
 
 @dataclass
 class SpecReport:
@@ -45,9 +55,10 @@ class SpecReport:
     missing_sections: list = field(default_factory=list)
     vague_hits: list = field(default_factory=list)
     missing_metrics: list = field(default_factory=list)
+    missing_replicate_checks: list = field(default_factory=list)
 
 
-def verify_spec_text(text):
+def verify_spec_text(text, replicate=False):
     headings = "\n".join(ln for ln in text.splitlines() if ln.lstrip().startswith(("#", "-", "*", "1.", "2.", "3.", "4.", "5.", "6.", "7.")))
     missing_sec = [name for name, rx in REQUIRED_SECTIONS if not rx.search(headings)]
 
@@ -61,5 +72,12 @@ def verify_spec_text(text):
                 vague.append({"line": line_no, "rule": label, "match": m.group(0), "context": line.strip()[:100]})
 
     missing_num = [name for name, rx in NUMERIC_SIGNALS if not rx.search(text)]
-    ok = (not missing_sec) and (not vague) and (not missing_num)
-    return SpecReport(ok=ok, missing_sections=missing_sec, vague_hits=vague, missing_metrics=missing_num)
+    missing_rep = [name for name, rx in REPLICATE_SIGNALS if not rx.search(text)] if replicate else []
+    ok = (not missing_sec) and (not vague) and (not missing_num) and (not missing_rep)
+    return SpecReport(
+        ok=ok,
+        missing_sections=missing_sec,
+        vague_hits=vague,
+        missing_metrics=missing_num,
+        missing_replicate_checks=missing_rep,
+    )

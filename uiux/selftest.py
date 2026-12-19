@@ -94,6 +94,23 @@ def run_selftest(verbose=True):
         if not os.path.exists(sbs_p):
             fails.append("side-by-side PNG was not written")
 
+        # 2b) Bidirectional +-2px 12x12 local patch defect detection (catches small marker deletion missed by 3x3 Pearson)
+        for label, c0, c1 in (("light", (235, 235, 235), (195, 195, 195)), ("dark", (28, 32, 42), (56, 62, 76))):
+            checks += 1
+            mw, mh = 180, 120
+            bg = [c0 if ((x // 12 + y // 12) % 2 == 0) else c1 for y in range(mh) for x in range(mw)]
+            with_mark = list(bg)
+            for y in range(20, 32):
+                for x in range(20, 32):
+                    with_mark[y * mw + x] = (230, 30, 30)
+            p_r = os.path.join(tmp, f"m_{label}_r.png")
+            p_c = os.path.join(tmp, f"m_{label}_c.png")
+            visual_parity.write_png_rgb(p_r, mw, mh, with_mark)
+            visual_parity.write_png_rgb(p_c, mw, mh, bg)
+            mrep = visual_parity.compare_images(p_r, p_c, eval_w=mw, eval_h=mh)
+            if mrep["passed"] or mrep["local_patch"]["max_12x12_mismatch"] < 144:
+                fails.append(f"12x12 red marker deletion on {label} checkerboard was NOT caught: {mrep['local_patch']}")
+
         # 3) Profile resolver baseline + 3 fault injections
         proj = os.path.join(tmp, "proj")
         os.makedirs(os.path.join(proj, "Docs", "Current"), exist_ok=True)

@@ -30,7 +30,7 @@
 9. **Unclickable Button (P0)**: Button subtree has zero `raycastTarget` graphics.
 10. **Visual-Free Button (P1)**: Both `targetGraphic` and self `Graphic` are null.
 11. **Text Exceeding Parent Container (P1)**: Text rect exceeds parent rect `+ 4px`.
-12. **Untextured White-Block Suspect (P0)**: Opaque white `Image` with `sprite == null`.
+12. **Untextured Plate Suspect (P0)**: Opaque `Image` with `sprite == null` in **any color** (not just white) serving as a panel chrome/backdrop/frame above ~200x200px-equivalent (whitelist: intentional modal dimmers, masks, and select state visuals). A black plate passes the old white-block check while still reading as "cheap plastic" against original art.
 13. **Panel Bounds Overflow (P0)**: Visible child graphic falls outside owning panel rect `± 2px` (enumerate 2 levels deep: `Canvas -> Layer -> Panel`).
 14. **Text Preferred-Size Overflow (P1)**: `preferredWidth / preferredHeight` exceeds text rect in Wrap/Truncate modes.
 15. **Co-Screen Available Area & `firstHit` Reachability (P0)**: Under maximum content and compact viewport (`1280x720`), permanent HUD + active menu have `0` unintended overlaps and every interactive control's screen center `firstHit` resolves to itself.
@@ -55,6 +55,8 @@ Global similarity metrics average away localized bugs. Always gate on **both** `
 python uux.py parity --ref baseline/lobby-1080p.png --cur evidence/lobby-1080p.png \
   --out-img evidence/lobby-side-by-side.png --out-json evidence/lobby-parity.json
 ```
+
+> **Replication tasks**: the `--ref` image MUST be the ORIGINAL rendering (live capture or atlas-composited reference), never the new project's own earlier screenshot. If no original reference exists yet, art-fidelity parity is **not runnable** — the verdict must say "structure & numbers aligned; art fidelity pending original reference" instead of passing.
 
 ---
 
