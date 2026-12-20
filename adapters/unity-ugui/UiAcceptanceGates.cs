@@ -1,5 +1,6 @@
 // Drop-in Unity Editor NUnit UI Acceptance Gate Template (Zero business coupling).
-// Copy into your Unity project's `Assets/Tests/Editor/UiAcceptanceGates.cs` and set `PREFAB_ROOTS`.
+// Copy into your Unity project's `Assets/Tests/Editor/UiAcceptanceGates.cs` (Editor NUnit assembly referencing `Unity.TextMeshPro`),
+// configure `PrefabRoots` / `EffectRoots`, and set replication flags (`BanSpritelessOpaquePlates`, `BanDuplicateSiblingActionSprites`) to `true` when applicable.
 using System;
 using System.Collections.Generic;
 using System.IO;

@@ -13,17 +13,22 @@ description: Five-round machine-verifiable acceptance system (R1 Engine Assertio
 
 ## The Five Rounds
 
-### R1 — Engine & Layout Structural Assertions (`UiAcceptanceGates.cs`)
-Drop `adapters/unity-ugui/UiAcceptanceGates.cs` into your EditMode/PlayMode test assembly and call `UiAcceptanceGates.ScanHierarchy(panelRoot, viewRect)` **after** `Canvas.ForceUpdateCanvases()`:
-
-1. **Zero Collapsed Rects**: Active visual/interactive nodes must satisfy `rect.width >= 2f && rect.height >= 2f`.
-2. **Zero White Untextured Blocks**: Enabled `Image` with `sprite == null` and bright opaque tint (`alpha > 0.05`, luminance `> 0.85`) is flagged unless named `Bg_Dim*` / `Solid_*`.
-3. **9-Slice Integrity**: `Image.Type.Sliced` on a sprite whose `border.sqrMagnitude < 0.01f` is flagged immediately.
-4. **Aspect Preservation**: Non-sliced icon sprites (`max(w, h) <= 256`) whose rendered aspect diverges `> 18%` from sprite aspect without `preserveAspect` are flagged.
-5. **Text Overflow & Missing Glyphs**: `Text` / `TMP_Text` containing `□` / `\uFFFD` or exceeding rect bounds (`preferredWidth > rect.width + 2f`) is flagged.
-6. **Minimum Hitbox (`44x44`)**: Every active `Selectable` (`Button`, `Toggle`, `Slider`, `InputField`) meets `44x44` screen units.
-7. **Invisible Raycast Blocker Audit**: Non-interactive graphics covering `> 25%` of the viewport with `raycastTarget == true` (outside `Bg_Dim*` / `Blocker*` / `Mask*`) are flagged.
-8. **Sibling Grid Rhythm**: Horizontal/vertical sibling rows must align on baseline (`<= 2px` drift) and uniform gaps (`<= 3px` drift).
+### R1 — Engine & Layout Structural Assertions (`UiAcceptanceGates.cs` + PlayMode Layout Audit)
+1. **Shipped Static EditMode Prefab/Script Gates (`adapters/unity-ugui/UiAcceptanceGates.cs`)**:
+   Copy `UiAcceptanceGates.cs` into `Assets/Tests/Editor/UiAcceptanceGates.cs` (Editor NUnit assembly referencing `Unity.TextMeshPro`), configure `PrefabRoots` / `EffectRoots` (and set `BanSpritelessOpaquePlates = true` / `BanDuplicateSiblingActionSprites = true` for replication projects), and run its **7 NUnit `[Test]` gates** in Unity Test Runner:
+   - `R1_SlicedImages_MustHaveNonZeroBorder`: `Image.Type.Sliced` must have a non-null `Sprite` with nonzero 9-slice `border`.
+   - `R1_SpritelessOpaquePlates_BannedAsPanelChrome` *(opt-in replication flag)*: Opaque sprite-less plates `>= 40,000 px²` (`~200x200`) banned as panel chrome.
+   - `R1_SiblingActionSlots_MustNotShareDuplicatePlaceholderSprite` *(opt-in replication flag)*: Sibling `Skill*`/`Action*` slots must not reuse duplicate placeholder `Icon*` sprites.
+   - `R1_UiParticles_MustHaveMainTexture_AndHierarchyScaling`: Non-null particle material/`mainTexture` and `ParticleSystemScalingMode.Hierarchy` on UI prefabs.
+   - `R1_TmpTexts_MustHaveFontAndAllGlyphs`: Every `TMP_Text` has a non-null `font` and `HasCharacter(c, true, true)` coverage (`0` `□□` tofu boxes).
+   - `R1_NoInvisibleFullStretchRaycastBlockers`: Blocks `alpha < 0.02` graphics with `>= 80% x 80%` anchor stretch and `raycastTarget == true` (outside `Selectable` / `Dim*` / `Blocker*`).
+   - `R1_Scripts_NoPrivateAgentDirectoryPaths`: Blocks hardcoded `.gemini` / `.codex` / `.claude` / `antigravity/brain` strings in `Assets/Scripts/**/*.cs`.
+2. **Project PlayMode Post-Layout & `firstHit` Assertions** (run in live PlayMode after `Canvas.ForceUpdateCanvases()` per the 17-check R1 spec in `five-round-system.md`):
+   - **Zero Collapsed Rects**: Active visual/interactive nodes satisfy `rect.width >= 2f && rect.height >= 2f`.
+   - **Aspect Preservation**: Non-sliced icons preserve source sprite aspect without `> 25%` distortion.
+   - **Text Container & Preferred-Size Bounds**: Rendered `Text` / `TMP_Text` neither overflows parent bounds (`+ 4px`) nor clips `preferredWidth / preferredHeight`.
+   - **Minimum Hitbox (`44x44`) & `firstHit` Reachability**: Every active `Selectable` meets `44x44` screen units and `EventSystem.RaycastAll` at its center resolves to itself.
+   - **Sibling Grid Rhythm**: Sibling rows align on centerline (`<= 2px` drift) and uniform gaps (`<= 2px` variance).
 
 ### R2 — Multi-Viewport Pixel Self-Check
 - Capture composited Game View screenshots (`ScreenCapture` or camera stack render, never scene-view gizmos) at `1920x1080`, `1280x720`, and `2340x1080`.

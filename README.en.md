@@ -15,7 +15,7 @@ Across Unity uGUI, Web/H5, and mobile/WeChat MiniGames, agent-authored UI breaks
    - Static build checks and prefab YAML diffs miss runtime `0x0` `RectTransform` collapses, missing-sprite white blocks, and decorative overlays with `RaycastTarget = true` eating clicks.
    - Global SSIM / Pearson correlation averages over the whole screen: an 80% dark backdrop keeps the global score above `0.82` even when a corner CTA or 3D preview shrinks `100x`.
 
-`AgentUiUxFramework` closes both gaps with a **zero-dependency pure-Python stdlib CLI**, **drop-in runtime layout scanners**, and **portable `SKILL.md` agent bundles**.
+`AgentUiUxFramework` closes both gaps with a **zero-dependency pure-Python stdlib CLI**, a **drop-in Unity EditMode NUnit prefab/script gate template**, and **portable `SKILL.md` agent bundles**.
 
 ---
 
@@ -57,7 +57,7 @@ python uux.py resolve-profile --profile Docs/Current/ui-profile.md --acceptance 
 1. **Stage A — Frozen 7-Section Numeric Spec (`uux verify-spec`)**:
    Requires quantified tokens (`WxH` viewports, `#RRGGBBAA` colors, `px` spacing/9-slice borders, `ms/s` motion curves) across Canvas/Safe-Area, 70-20-10 Hierarchy, Color/Material, Typography/CJK, 6-State Interaction/Raycast Whitelist, Motion/3D Rhythm, and Mandatory Evidence Screenshots. Blocks vague phrases automatically.
 2. **Stage B — Five-Round Runtime Acceptance (`R1 -> R5`)**:
-   - **R1 Structural Engine Assertions**: Drop [UiAcceptanceGates.cs](adapters/unity-ugui/UiAcceptanceGates.cs) into Unity (reflection-compatible with TextMeshPro) or use [adapters/web-h5-minigame/checklist.md](adapters/web-h5-minigame/checklist.md).
+   - **R1 Structural Engine Assertions**: Full **17-check R1 structural specification** in [five-round-system.md](framework/acceptance/five-round-system.md), paired with a drop-in Unity EditMode NUnit prefab/script template [UiAcceptanceGates.cs](adapters/unity-ugui/UiAcceptanceGates.cs) (`Assets/Tests/Editor/UiAcceptanceGates.cs`, requires `UnityEditor` + `NUnit` + `Unity.TextMeshPro`; ships **7 static `[Test]` gates** including 2 opt-in replication flags `BanSpritelessOpaquePlates` and `BanDuplicateSiblingActionSprites` defaulting to `false`, complemented by project PlayMode layout/`firstHit` checks) and [adapters/web-h5-minigame/checklist.md](adapters/web-h5-minigame/checklist.md).
    - **R2 Multi-Viewport & 3D Camera Preflight**: `1920x1080`, `1280x720`, `2340x1080` safe-area + camera far-clip/fog/framing checks.
    - **R3 Full-Frame + `3x3` Block-Wise Parity (`uux parity`)**: Gates on both `overall.pearson >= 0.75` and `worst_block.pearson >= 0.60` while outputting a side-by-side PNG diff sheet.
    - **R4 Real-Entry Interaction & `t1/t2` Temporal Proof**: Verified through the real boot flow (`uux resolve-profile`) with `>= 1000ms` two-frame motion proof.

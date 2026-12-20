@@ -9,7 +9,7 @@
 
 | Round | Method | Defect Class Eliminated |
 |---|---|---|
-| **R1 · Structural Assertions** | Engine / DOM automated audit (17 checks) | Layout collapse, bounds overflow, untextured white blocks, missing `Sliced` borders, null particle textures, missing CJK glyphs, invisible raycast blockers |
+| **R1 · Structural Assertions** | 17-check R1 spec (`UiAcceptanceGates.cs` ships 7 EditMode Prefab/Script `[Test]` gates + project PlayMode layout/`firstHit` checks) | Layout collapse, bounds overflow, untextured plates, missing `Sliced` borders, null particle textures, missing CJK glyphs, invisible raycast blockers |
 | **R2 · Pixel & Frame Inspection** | Real runtime screenshots + crop zoom + HSV white-block & luma scan | Missing backdrops, z-order bleed-through, awkward silhouette balance, mid-transition capture artifacts |
 | **R3 · 3×3 Block Baseline Parity** | `uux parity` full-frame + 3×3 grid Pearson/MAE + side-by-side sheet | *"Fix A, break B"* regressions and localized corner defects masked by high global averages |
 | **R4 · Real Input & Business Loop** | Real pointer raycast (`firstHit`) + `A -> B -> A` state & reject/reset branches | `onClick.Invoke()` false passes, double-click re-entrancy, stale callbacks surviving panel reset, multi-writer text overwrites |
@@ -18,6 +18,8 @@
 ---
 
 ## R1 · The 17 Deterministic Structural Checks
+
+> **Implementation boundary (`adapters/unity-ugui/UiAcceptanceGates.cs`)**: The C# file shipped in this repository is a drop-in **EditMode NUnit Prefab & Script gate template** (`Assets/Tests/Editor/UiAcceptanceGates.cs`, requires `UnityEditor`, `NUnit`, and `Unity.TextMeshPro`) covering **7 static `[Test]` gates** out of the box—checks **#6, #12, #16, #17** below plus duplicate sibling action-slot sprite detection and private agent path hygiene (with `BanSpritelessOpaquePlates` and `BanDuplicateSiblingActionSprites` defaulting to `false` for greenfield projects; set `true` for replication projects). Dynamic post-layout checks (**#1–#5, #7–#11, #13–#15**) depend on live `CanvasScaler` resolution and `EventSystem` raycasts and must be executed in the target project's PlayMode test harness after `Canvas.ForceUpdateCanvases()`.
 
 1. **LayoutGroup Collapse (P0)**: `childControlWidth/Height` enabled while child lacks `LayoutElement` or valid `Sprite` -> collapses to `0px`.
 2. **Uneven Sibling Spacing (P1)**: Adjacent spacing variance inside a layout group `> 2px`.

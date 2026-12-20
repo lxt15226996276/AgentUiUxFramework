@@ -26,6 +26,6 @@ All notable changes to `AgentUiUxFramework` will be documented in this file.
   - `framework/acceptance/five-round-system.md`: Five-round acceptance methodology (`R1 -> R5`).
   - `framework/domains/11-domain-handbook.md`: 11-domain game & interactive UI/UX handbook (70-20-10 hierarchy, CJK typography, 6-state matrix, 3D/VFX layering, platform compliance).
 - **Drop-In Runtime Adapters & Agent Skills**:
-  - `adapters/unity-ugui/UiAcceptanceGates.cs`: Pure Unity uGUI C# runtime/EditMode layout & visual defect scanner (reflection-compatible with TextMeshPro).
+  - `adapters/unity-ugui/UiAcceptanceGates.cs`: Unity EditMode NUnit prefab & script static gate template (`Assets/Tests/Editor/`, 7 `[Test]` checks, requires `Unity.TextMeshPro`).
   - `adapters/web-h5-minigame/checklist.md`: Web / H5 / Canvas / MiniGame structural & safe-area checklist.
   - Portable `SKILL.md` bundles under `skills/ui-ux-engineering/` and `skills/unity-ui-acceptance/`.

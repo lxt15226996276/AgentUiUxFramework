@@ -15,7 +15,7 @@
    - 只跑编译 / Prefab 静态 YAML，抓不到运行时的 `RectTransform` 0 宽高塌陷、未赋贴图大白块、全屏透明 `Image` 吞掉整屏点击；
    - 只算全屏 Pearson / SSIM，背景占 80% 面积就能把分数拉到 `0.82+`，而角落图标缩水 100 倍或按钮文字被截断却完全漏检。
 
-`AgentUiUxFramework` 用 **零第三方依赖（纯 Python 标准库）CLI + 即插即用引擎探针 + 可移植 Agent Skills** 彻底堵死这两处漏洞。
+`AgentUiUxFramework` 用 **零第三方依赖（纯 Python 标准库）CLI + 即插即用 Unity EditMode NUnit 门禁模板 + 可移植 Agent Skills** 堵死这两处漏洞。
 
 ---
 
@@ -36,7 +36,7 @@
 ### 1. 两阶段权责分离（`UX/UI 审美总监` → `执行智能体`）
 - **Stage A — 冻结 7 节量化规格（`uux verify-spec`）**：开工前必须产出覆盖 **画布与安全区、70-20-10 层级与 8px 栅格、色彩与九宫格切片、字体字阶与 CJK 缺字防护、6 态交互矩阵与 Raycast 白名单、动效曲线与双帧节律、必交截图清单** 的冻结文档；任何「更高级一点 / make it pop / 适当留白」等模糊词直接机器拒单。
 - **Stage B — 五轮实机验收（`R1 → R5`）**：
-  - **R1 引擎/DOM 结构断言**：即插即用 [UiAcceptanceGates.cs](adapters/unity-ugui/UiAcceptanceGates.cs)（自动反射兼容 `TextMeshPro`，零外部依赖）与 [Web/H5/小游戏清单](adapters/web-h5-minigame/checklist.md)，一次扫描塌陷节点、大白块、零边框 Sliced 误用、图标拉伸、文本溢出/缺字框 `□`、`44x44` 最小触控热区、隐形全屏 Raycast 拦截器、同级间距基线漂移。
+  - **R1 引擎/DOM 结构断言**：完整定义 **17 项确定性结构检查规范**（见 [five-round-system.md](framework/acceptance/five-round-system.md)）；随仓附带 Unity EditMode NUnit 预制体/脚本静态门禁模板 [UiAcceptanceGates.cs](adapters/unity-ugui/UiAcceptanceGates.cs)（拷入 `Assets/Tests/Editor/`，依赖 `UnityEditor` / `NUnit` / `Unity.TextMeshPro`，开箱内置 **7 项 `[Test]` 静态检查**——零边框 `Sliced`、UI 粒子主贴图与 `Hierarchy` 缩放、`TMP_Text` 字体与 CJK 缺字框 `□`、隐形全屏 Raycast 拦截器、源码硬编码私有 Agent 目录拦截，以及 2 项默认 `false` 的复刻模式开关 `BanSpritelessOpaquePlates` / `BanDuplicateSiblingActionSprites`）与 [Web/H5/小游戏清单](adapters/web-h5-minigame/checklist.md)；其余运行态 `RectTransform` 塌陷、图标长宽比、`44x44` 热区、同级间距基线与 `firstHit` 可达性在项目 PlayMode 测试中结合 `Canvas.ForceUpdateCanvases()` 执行。
   - **R2 多视口像素与 3D 预检**：覆盖 `1920x1080`、`1280x720`、`2340x1080`（刘海/胶囊安全区）及 3D 预览相机远裁面/场景雾/头脚呼吸留白。
   - **R3 全图 + `3x3` 九宫分块视觉一致性（`uux parity`）**：纯标准库内置 8-bit RGB/RGBA PNG 编解码器（可选自动升级 `Pillow`），同时门控全图 `overall.pearson >= 0.75` 与最差区块 `worst_block.pearson >= 0.60`，任何局部角落崩坏都无处藏身，并自动输出左右同框对比图。
   - **R4 真实入口交互与时间节律取证**：强制走真实启动流（由 `uux resolve-profile` 校验项目指纹与验收 SHA-256），动态/3D 元素必交间隔 `>= 1000ms` 的 `t1/t2` 双帧实锤。
@@ -84,7 +84,7 @@ AgentUiUxFramework/
 │   ├── acceptance/five-round-system.md       # R1~R5 五轮视觉与交互验收完整标准
 │   └── domains/11-domain-handbook.md         # 11 大游戏与交互 UI 领域设计手册（70-20-10/CJK/3D&VFX/合规）
 ├── adapters/
-│   ├── unity-ugui/UiAcceptanceGates.cs       # 即插即用 Unity uGUI 结构缺陷扫描器（C#）
+│   ├── unity-ugui/UiAcceptanceGates.cs       # Unity EditMode NUnit 预制体/脚本静态门禁模板（7 项 [Test]，依赖 TMPro）
 │   └── web-h5-minigame/checklist.md          # Web / H5 / Canvas / 小游戏验收清单
 ├── skills/                                   # 可直接拷入 ~/.agents/skills/ 或 .claude/skills/ 的便携技能包
 │   ├── ui-ux-engineering/SKILL.md
@@ -102,7 +102,7 @@ AgentUiUxFramework/
 1. **接入 Claude Code / Codex / Cursor / Gemini / Antigravity / OpenCode**：
    将 `skills/ui-ux-engineering` 与 `skills/unity-ui-acceptance` 复制到 `~/.agents/skills/`（或项目的 `.claude/skills/`），并将 `framework/roles/ux-ui-director.md` 配置为 UI 评审智能体角色。
 2. **接入 Unity 工程**：
-   将 `adapters/unity-ugui/UiAcceptanceGates.cs` 放入 `Assets/Scripts/Tests/`，在 EditMode 或 PlayMode 测试中调用 `UiAcceptanceGates.ScanHierarchy(panelRoot, viewportRect)`，返回非空列表即刻阻断测试。
+   将 `adapters/unity-ugui/UiAcceptanceGates.cs` 放入 `Assets/Tests/Editor/UiAcceptanceGates.cs`（Editor 测试程序集需引用 `Unity.TextMeshPro`），按项目目录配置 `PrefabRoots` / `EffectRoots`（复刻项目可将 `BanSpritelessOpaquePlates` 与 `BanDuplicateSiblingActionSprites` 置为 `true`），在 Unity Test Runner（EditMode）中直接执行内置的 7 项 `[Test]` 预制体/脚本静态门禁；运行态布局塌陷、间距与 `EventSystem.RaycastAll` `firstHit` 检查则按 [five-round-system.md](framework/acceptance/five-round-system.md) 在项目 PlayMode 用例中执行。
 3. **启用 GitHub Actions CI**：
    将 `docs/ci-workflow.example.yml` 复制为 `.github/workflows/ci.yml`，即可在 Ubuntu / Windows / macOS 三端自动执行规格门禁与故障注入自检。
 

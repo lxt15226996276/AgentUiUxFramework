@@ -10,7 +10,7 @@ UI/UX regressions in AI-assisted development repeat across teams and engines: a 
 
 ### 1. New Structural Assertions (R1 Engine Adapters)
 Found a visual defect that slipped past existing R1 checks?
-- **Unity uGUI**: Add a pure, allocation-light structural check to `adapters/unity-ugui/UiAcceptanceGates.cs` with a clear `UiIssue.code` (e.g., `CANVAS_GROUP_ZERO_ALPHA_INTERACTABLE`, `SCROLLRECT_MISSING_VIEWPORT_MASK`).
+- **Unity uGUI**: Add a deterministic EditMode NUnit `[Test]` gate to `adapters/unity-ugui/UiAcceptanceGates.cs` (e.g., `R1_CanvasGroupZeroAlpha_MustNotBlockRaycasts`, `R1_ScrollRect_MustHaveViewportMask`), or contribute a standalone PlayMode post-layout/raycast scanner under `adapters/unity-ugui/`.
 - **New Runtime Stacks**: Contribute drop-in R1 adapters under `adapters/<stack>/`:
   - `adapters/web-playwright/` (DOM bounding-box overlap, computed contrast, z-index click-interception)
   - `adapters/unreal-umg/` (DPI curve scaling, safe-zone anchor audit)
