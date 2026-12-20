@@ -126,13 +126,25 @@ class SpecCheckTests(unittest.TestCase):
         self.assertTrue(rep_bare.unresolved_missing)
         self.assertGreaterEqual(len(rep_bare.missing_replicate_checks), 2)
 
-        # Even if all 4 domains are named, an unresolved MISSING item must still block ok=True
-        rep_unresolved = spec_check.verify_spec_text(
-            base + "\n- 原版参考图: orig.png\n- 图集底板 / 动效 / 粒子特效 / 音效与阴影\n- 粒子特效实现: MISSING\n",
-            replicate=True,
-        )
-        self.assertFalse(rep_unresolved.ok)
-        self.assertTrue(rep_unresolved.unresolved_missing)
+        # Even if all 4 domains are named, an unresolved MISSING / lowercase missing item must still block ok=True
+        for m_tok in ("MISSING", "missing"):
+            rep_unresolved = spec_check.verify_spec_text(
+                base + f"\n- 原版参考图: orig.png\n- 图集底板 / 动效 / 粒子特效 / 音效与阴影\n- 粒子特效实现: {m_tok}\n",
+                replicate=True,
+            )
+            self.assertFalse(rep_unresolved.ok)
+            self.assertTrue(rep_unresolved.unresolved_missing)
+
+        # Single mega-heading line packing all 7 keywords must NOT pass distinct_7_section_headings
+        mega = "# 1. 画布 层级 色彩 字体 交互 动效 截图\n1920x1080 #141A26 24px 180ms\n"
+        rep_mega = spec_check.verify_spec_text(mega)
+        self.assertFalse(rep_mega.ok)
+        self.assertIn("distinct_7_section_headings", rep_mega.missing_sections)
+
+        # Negation in clause 1 must NOT exempt a vague phrase in clause 2 on the same line
+        rep_clause = spec_check.verify_spec_text(base + "\n- 严禁纯色底板；按钮做得更高级一点。\n")
+        self.assertFalse(rep_clause.ok)
+        self.assertTrue(rep_clause.vague_hits)
 
 
 class VisualParityTests(unittest.TestCase):
@@ -269,6 +281,51 @@ class VisualParityTests(unittest.TestCase):
                 self.assertFalse(rep["passed"], f"RGBA alpha=0 disappearance for {label} MUST fail: {rep}")
                 self.assertEqual(rep["local_patch"]["max_12x12_mismatch"], 144, label)
 
+    def test_rgb_trns_transparent_key_disappearance_and_output_collision_guard(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w, h = 64, 48
+            # Build an 8-bit RGB PNG (color_type=2) with a tRNS chunk marking magenta (255, 0, 255) transparent!
+            def write_rgb_with_trns(path, pixels, trns_key=None):
+                raw = bytearray()
+                idx = 0
+                for _ in range(h):
+                    raw.append(0)
+                    for _ in range(w):
+                        r, g, b = pixels[idx]
+                        raw.extend((r, g, b))
+                        idx += 1
+                def ch(tag, d):
+                    return struct.pack(">I", len(d)) + tag + d + struct.pack(">I", zlib.crc32(tag + d) & 0xFFFFFFFF)
+                ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
+                trns = ch(b"tRNS", struct.pack(">HHH", *trns_key)) if trns_key else b""
+                idat = ch(b"IDAT", zlib.compress(bytes(raw), 6))
+                with open(path, "wb") as fp:
+                    fp.write(visual_parity.PNG_SIG + ch(b"IHDR", ihdr) + trns + idat + ch(b"IEND", b""))
+
+            bg = [(120, 125, 130)] * (w * h)
+            px = list(bg)
+            for y in range(12, 24):
+                for x in range(12, 24):
+                    px[y * w + x] = (0, 0, 0)  # opaque black icon in ref; tRNS transparent key in cur!
+            ref_p = os.path.join(tmp, "trns_ref.png")
+            cur_p = os.path.join(tmp, "trns_cur.png")
+            write_rgb_with_trns(ref_p, px, trns_key=None)
+            write_rgb_with_trns(cur_p, px, trns_key=(0, 0, 0))
+
+            # Both stdlib read_png_rgba AND compare_images (with or without Pillow) must detect transparency & fail on light backdrop!
+            _, _, std_rgba, std_has_t = visual_parity.read_png_rgba(cur_p)
+            self.assertTrue(std_has_t)
+            self.assertEqual(std_rgba[15 * w + 15][3], 0)
+            rep = visual_parity.compare_images(ref_p, cur_p, eval_w=w, eval_h=h)
+            self.assertTrue(rep["alpha_evaluated"])
+            self.assertFalse(rep["passed"], f"RGB tRNS black-key transparency disappearance MUST fail: {rep}")
+
+            # CLI --out-img colliding with --ref must refuse with exit code 2 without clobbering --ref
+            err_buf = io.StringIO()
+            with redirect_stderr(err_buf):
+                rc_col = cli.main(["parity", "--ref", ref_p, "--cur", cur_p, "--out-img", ref_p])
+            self.assertEqual(rc_col, 2)
+
 
 class ProfileResolverTests(unittest.TestCase):
     def _build_fixture(self, tmp):
@@ -390,6 +447,8 @@ class SubprocessAndAdapterContractTests(unittest.TestCase):
         self.assertIn("GetWorldCorners", cs)
         self.assertIn("DestroyImmediate(canvasGo)", cs)
         self.assertIn("Assert.Inconclusive", cs)
+        self.assertIn("HasCharacter(c, true, false)", cs)
+        self.assertIn("MeasureEffectiveGraphicVisibility", cs)
 
 
 class SelftestSuiteTests(unittest.TestCase):

@@ -1,6 +1,21 @@
 # Changelog
 
 All notable changes to `AgentUiUxFramework` will be documented in this file.
+
+## [0.2.2] - 2026-12-21
+
+### Fixed
+- **RGB `tRNS` 透明键双底幕对账（`uiux/visual_parity.py`）**：标准库 PNG 解码器新增 `color_type=2`（8-bit RGB）`tRNS` 透明色键解析；Pillow 分支改为对转换后 `RGBA` 像素无条件扫描透明通道，彻底封堵“黑色元素靠 RGB `tRNS` 变全透明在黑底幕下漏检”的盲区。
+- **冻结规格单反作弊加固（`uiux/spec_check.py`）**：7 大必填章节要求由 **7 行互不重叠的独立标题/条目** 分别满足（拦截单行堆砌 7 词伪造）；`NEGATED_CONTEXT` 缩小到分句级（拦截“严禁 A；整体做得更高级一点”同行混带）；`--replicate` 下未决 `MISSING` 改为大小写不敏感匹配。
+- **Unity `UiAcceptanceGates.cs` 与 CLI 保护**：`HasCharacter(c, true, false)` 保持回退字库查找同时禁止在只读 EditMode 测试中写脏动态字体资产；隐形全屏拦截器计入父级 `CanvasGroup`（`alpha` 累乘与 `blocksRaycasts` 判断）；`uux parity` 拒绝 `--out-img` / `--out-json` 覆盖输入截图，`uux.py` 默认禁用 `.pyc` 字节码。
+
+## [0.2.1] - 2026-12-20
+
+### Fixed
+- **RGBA 双底幕（黑底 `0` + 白底 `255`）透明消失检测（`NEW-04`）**：修复任意颜色 UI 元素因 `alpha=0` 消失时的漏检问题。
+- **1920×1080 参考 Canvas 临时实例化投影测量（`W15` / `NEW-09`）**：`UiAcceptanceGates.cs` 在 `try/finally` 内实例化 Prefab 并强制刷新布局，准确测量 Stretch 锚点真实屏幕投影面积。
+- **`resolve-profile --strict` 与边界校验（`NEW-03` / `NEW-12` / `NEW-13`）**：拦截空指纹标记、子串伪造、浮点负坐标关键区跳过及复刻规格单裸 `MISSING` 放行。
+
 ## [0.2.0] - 2026-12-20
 
 ### Added

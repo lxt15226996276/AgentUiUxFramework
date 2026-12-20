@@ -52,7 +52,36 @@ REPLICATE_SIGNALS = [
     ("audio_or_artfont", re.compile(r"音效|音频|艺术字|描边|阴影|\baudio\b|\bsfx\b|\bsound\b|\boutline\b|\bshadow\b", re.I)),
 ]
 
-MISSING_TOKEN_RE = re.compile(r"\bMISSING\b")
+MISSING_TOKEN_RE = re.compile(
+    r"(?<![A-Za-z-])(?:\bMISSING\b|(?i:(?:[:=|\[\(`]\s*|^\s*[-*]\s*)missing\s*(?:[\]\)`|,;.]|$)))"
+)
+CLAUSE_SPLIT_RE = re.compile(r"[;；。!！]+")
+
+
+def _has_distinct_section_lines(heading_lines):
+    """Ensure 7 distinct heading/list lines satisfy the 7 mandatory sections (blocks 1-line mega-heading spoofing)."""
+    candidates = [
+        [idx for idx, ln in enumerate(heading_lines) if rx.search(ln)]
+        for _, rx in REQUIRED_SECTIONS
+    ]
+    if any(not c for c in candidates):
+        return False
+    order = sorted(range(len(REQUIRED_SECTIONS)), key=lambda i: len(candidates[i]))
+    used = set()
+
+    def backtrack(pos):
+        if pos == len(order):
+            return True
+        sec_idx = order[pos]
+        for line_idx in candidates[sec_idx]:
+            if line_idx not in used:
+                used.add(line_idx)
+                if backtrack(pos + 1):
+                    return True
+                used.remove(line_idx)
+        return False
+
+    return backtrack(0)
 
 
 @dataclass
@@ -66,22 +95,29 @@ class SpecReport:
 
 
 def verify_spec_text(text, replicate=False):
-    headings = "\n".join(ln for ln in text.splitlines() if ln.lstrip().startswith(("#", "-", "*", "1.", "2.", "3.", "4.", "5.", "6.", "7.")))
+    heading_lines = [
+        ln for ln in text.splitlines()
+        if ln.lstrip().startswith(("#", "-", "*", "1.", "2.", "3.", "4.", "5.", "6.", "7."))
+    ]
+    headings = "\n".join(heading_lines)
     missing_sec = [name for name, rx in REQUIRED_SECTIONS if not rx.search(headings)]
+    if not missing_sec and not _has_distinct_section_lines(heading_lines):
+        missing_sec.append("distinct_7_section_headings")
 
     vague = []
     unresolved_missing = []
     for line_no, line in enumerate(text.splitlines(), 1):
-        negated = bool(NEGATED_CONTEXT.search(line))
-        if not negated:
+        for clause in CLAUSE_SPLIT_RE.split(line):
+            if not clause.strip() or NEGATED_CONTEXT.search(clause):
+                continue
             for label, rx in VAGUE_PATTERNS:
-                m = rx.search(line)
+                m = rx.search(clause)
                 if m:
                     vague.append({"line": line_no, "rule": label, "match": m.group(0), "context": line.strip()[:100]})
         if replicate and MISSING_TOKEN_RE.search(line):
             # Allow meta-instructions describing the MISSING policy (e.g., "标 MISSING 交用户裁定"),
-            # but block any concrete unresolved MISSING declaration in a frozen replicate spec.
-            if not re.search(r"(须显式标|标为|标记为|mark\s+as|label\s+as|if\s+missing)", line, re.I):
+            # but block any concrete unresolved MISSING/missing declaration in a frozen replicate spec.
+            if not re.search(r"(须显式标|标为|标记为|mark\s+as|label\s+as|if\s+missing|unresolved\s+missing|missing\s+items)", line, re.I):
                 unresolved_missing.append({"line": line_no, "context": line.strip()[:100]})
 
     missing_num = [name for name, rx in NUMERIC_SIGNALS if not rx.search(text)]

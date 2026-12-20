@@ -2,6 +2,7 @@
 """CLI entry (`python uux.py <cmd>` or `uux <cmd>`)."""
 import argparse
 import json
+import os
 import sys
 
 from . import __version__, profile_resolver, selftest, spec_check, visual_parity
@@ -55,6 +56,15 @@ def main(argv=None):
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0 if rep.ok else 1
     if a.cmd == "parity":
+        in_paths = {os.path.normcase(os.path.abspath(a.ref)), os.path.normcase(os.path.abspath(a.cur))}
+        out_img_norm = os.path.normcase(os.path.abspath(a.out_img)) if a.out_img else ""
+        out_json_norm = os.path.normcase(os.path.abspath(a.out_json)) if a.out_json else ""
+        if (out_img_norm and out_img_norm in in_paths) or (out_json_norm and out_json_norm in in_paths):
+            print("parity error: --out-img / --out-json must not overwrite --ref or --cur", file=sys.stderr)
+            return 2
+        if out_img_norm and out_json_norm and out_img_norm == out_json_norm:
+            print("parity error: --out-img and --out-json must be distinct files", file=sys.stderr)
+            return 2
         cr = None
         if a.critical_regions:
             with open(a.critical_regions, encoding="utf-8") as f:

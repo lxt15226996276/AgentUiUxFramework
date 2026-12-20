@@ -82,6 +82,7 @@ def read_png_rgba(path):
     pos = 8
     width = height = bit_depth = color_type = interlace = 0
     idat_parts = []
+    raw_trns = None
     while pos < len(data):
         length = struct.unpack(">I", data[pos:pos + 4])[0]
         tag = data[pos + 4:pos + 8]
@@ -89,12 +90,18 @@ def read_png_rgba(path):
         pos += 12 + length
         if tag == b"IHDR":
             width, height, bit_depth, color_type, _, _, interlace = struct.unpack(">IIBBBBB", body)
+        elif tag == b"tRNS":
+            raw_trns = body
         elif tag == b"IDAT":
             idat_parts.append(body)
         elif tag == b"IEND":
             break
     if bit_depth != 8 or color_type not in (2, 6) or interlace != 0:
         raise ValueError("stdlib PNG decoder supports 8-bit non-interlaced RGB/RGBA; install Pillow for other formats")
+    trns_rgb = None
+    if color_type == 2 and raw_trns is not None and len(raw_trns) >= 6:
+        r_key, g_key, b_key = struct.unpack(">HHH", raw_trns[:6])
+        trns_rgb = (r_key & 255, g_key & 255, b_key & 255)
     bpp = 3 if color_type == 2 else 4
     stride = width * bpp
     raw = zlib.decompress(b"".join(idat_parts))
@@ -131,7 +138,12 @@ def read_png_rgba(path):
                 pixels.append((cur[x], cur[x + 1], cur[x + 2], a))
         else:
             for x in range(0, stride, 3):
-                pixels.append((cur[x], cur[x + 1], cur[x + 2], 255))
+                rv, gv, bv = cur[x], cur[x + 1], cur[x + 2]
+                if trns_rgb is not None and (rv, gv, bv) == trns_rgb:
+                    has_transparency = True
+                    pixels.append((rv, gv, bv, 0))
+                else:
+                    pixels.append((rv, gv, bv, 255))
     return width, height, pixels, has_transparency
 
 
@@ -193,11 +205,11 @@ def _load_native_rgba(path):
     try:
         from PIL import Image  # optional enhancement
         with Image.open(path) as src:
-            has_alpha_mode = ("A" in src.getbands()) or (src.mode == "P" and "transparency" in src.info)
             im = src.convert("RGBA")
             w, h = im.size
             raw = im.tobytes()
-            has_t = _rgba_has_transparency(raw) if has_alpha_mode else False
+            # Always scan converted RGBA alpha bytes so RGB/L PNGs carrying a tRNS chunk trigger dual-backdrop parity too!
+            has_t = _rgba_has_transparency(raw)
             return w, h, raw, has_t
     except ImportError:
         w, h, px, has_t = read_png_rgba(path)

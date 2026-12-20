@@ -246,7 +246,8 @@ namespace AgentUiUx.EditorTests
                     foreach (char c in tmp.text)
                     {
                         if (char.IsWhiteSpace(c)) continue;
-                        if (!tmp.font.HasCharacter(c, true, true))
+                        // searchFallbacks: true, tryAddCharacter: false (read-only check; never dirty font assets in EditMode tests)
+                        if (!tmp.font.HasCharacter(c, true, false))
                         {
                             issues.Add($"[MissingGlyph '{c}' U+{(int)c:X4}] {path} :: {tmp.name}");
                             break;
@@ -255,6 +256,26 @@ namespace AgentUiUx.EditorTests
                 }
             }
             Assert.IsEmpty(issues, "TMP missing font or CJK/Unicode glyphs (causes tofu boxes):\n" + string.Join("\n", issues));
+        }
+
+        private static (float effectiveAlpha, bool blocksRaycasts) MeasureEffectiveGraphicVisibility(Graphic g)
+        {
+            float alpha = g.color.a;
+            Transform cur = g.transform;
+            while (cur != null)
+            {
+                var cg = cur.GetComponent<CanvasGroup>();
+                if (cg != null)
+                {
+                    if (!cg.blocksRaycasts)
+                        return (alpha, false);
+                    alpha *= cg.alpha;
+                    if (cg.ignoreParentGroups)
+                        break;
+                }
+                cur = cur.parent;
+            }
+            return (alpha, true);
         }
 
         [Test]
@@ -275,7 +296,9 @@ namespace AgentUiUx.EditorTests
                 {
                     foreach (var g in instance.GetComponentsInChildren<Graphic>(true))
                     {
-                        if (!g.raycastTarget || g.color.a >= 0.02f) continue;
+                        if (!g.raycastTarget) continue;
+                        var vis = MeasureEffectiveGraphicVisibility(g);
+                        if (!vis.blocksRaycasts || vis.effectiveAlpha >= 0.02f) continue;
                         if (g.GetComponent<Selectable>() != null) continue;
                         if (g.name.IndexOf("Dim", StringComparison.OrdinalIgnoreCase) >= 0 ||
                             g.name.IndexOf("Blocker", StringComparison.OrdinalIgnoreCase) >= 0) continue;

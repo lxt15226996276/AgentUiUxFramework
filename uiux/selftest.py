@@ -21,7 +21,12 @@ from . import profile_resolver, spec_check, visual_parity
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _WIN_USERS = r"[A-Za-z]:" + r"[\\/]+" + "Users" + r"[\\/]"
 _NIX_USERS = r"/(?:Users|home)/[A-Za-z0-9._-]+/"
-_SECRET_TOK = "(?:ghp|gho|github_pat)_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9]{20,}"
+_SECRET_TOK = (
+    r"(?:gh[pousr]|github_pat)_[A-Za-z0-9_]{20,}"
+    r"|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{20,}"
+    r"|AKIA[0-9A-Z]{16}"
+    r"|AIza[0-9A-Za-z_-]{35}"
+)
 PII_RE = re.compile(f"{_WIN_USERS}|{_NIX_USERS}|{_SECRET_TOK}")
 
 VALID_SPEC_SAMPLE = """# Frozen UI/UX Specification — Hero Selection Modal
@@ -56,6 +61,8 @@ def run_selftest(verbose=True):
         ("vague-zh", VALID_SPEC_SAMPLE + "\n整体背景再做得更高级一点，适当留白。\n", "vague_hits"),
         ("vague-en", VALID_SPEC_SAMPLE + "\nPlease make it pop and look nicer.\n", "vague_hits"),
         ("vague-banner-boundary", VALID_SPEC_SAMPLE + "\nBanner: make it pop.\n", "vague_hits"),
+        ("vague-clause-after-ban", VALID_SPEC_SAMPLE + "\n- 严禁纯色框；整体做得更高级一点。\n", "vague_hits"),
+        ("single-line-7-sections", "# 1. 画布 层级 色彩 字体 交互 动效 截图\n1920x1080 #141A26 24px 180ms\n", "missing_sections"),
         ("missing-section", "\n".join(VALID_SPEC_SAMPLE.splitlines()[:10]), "missing_sections"),
         ("missing-hex", VALID_SPEC_SAMPLE.replace("#141A26E0", "dark").replace("#E6A13C", "gold").replace("#D94848", "red"), "missing_metrics"),
     ]:
@@ -64,12 +71,13 @@ def run_selftest(verbose=True):
         if rep.ok or not getattr(rep, field_name):
             fails.append(f"spec fault-injection {label} was NOT caught")
 
-    # 1b) Replicate mode: bare MISSING must NEVER pass or satisfy all 4 domains
-    checks += 1
-    bare_missing = VALID_SPEC_SAMPLE.replace("frame", "box").replace("shadow", "tint") + "\n- orig.png\n- MISSING\n"
-    rep_bm = spec_check.verify_spec_text(bare_missing, replicate=True)
-    if rep_bm.ok or not rep_bm.unresolved_missing:
-        fails.append(f"replicate bare MISSING was NOT blocked: {rep_bm}")
+    # 1b) Replicate mode: bare MISSING / lowercase missing must NEVER pass or satisfy all 4 domains
+    for tok in ("MISSING", "missing"):
+        checks += 1
+        bare_missing = VALID_SPEC_SAMPLE.replace("frame", "box").replace("shadow", "tint") + f"\n- orig.png\n- {tok}\n"
+        rep_bm = spec_check.verify_spec_text(bare_missing, replicate=True)
+        if rep_bm.ok or not rep_bm.unresolved_missing:
+            fails.append(f"replicate bare {tok} was NOT blocked: {rep_bm}")
 
     # 2) Visual parity 3x3 localized defect detection (pure stdlib PNG)
     with tempfile.TemporaryDirectory() as tmp:
