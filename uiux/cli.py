@@ -35,6 +35,7 @@ def main(argv=None):
     pr = sub.add_parser("resolve-profile", help="verify project ui-profile.md against fingerprint and acceptance SHA-256")
     pr.add_argument("--profile", required=True)
     pr.add_argument("--acceptance", required=True)
+    pr.add_argument("--strict", action="store_true", help="require non-empty 64-hex acceptance_sha256")
 
     sub.add_parser("selftest", help="run fault-injection self-tests + zero-PII hygiene scan")
 
@@ -50,6 +51,7 @@ def main(argv=None):
         }
         if a.replicate:
             payload["missing_replicate_checks"] = rep.missing_replicate_checks
+            payload["unresolved_missing"] = rep.unresolved_missing
         print(json.dumps(payload, ensure_ascii=False, indent=2))
         return 0 if rep.ok else 1
     if a.cmd == "parity":
@@ -67,7 +69,7 @@ def main(argv=None):
         return 0 if rep["passed"] else 1
     if a.cmd == "resolve-profile":
         try:
-            payload = profile_resolver.resolve_profile(a.profile, a.acceptance)
+            payload = profile_resolver.resolve_profile(a.profile, a.acceptance, strict=a.strict)
         except Exception as e:
             print(f"UI profile error: {e}", file=sys.stderr)
             return 2

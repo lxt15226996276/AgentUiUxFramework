@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import struct
+import subprocess
+import sys
 import tempfile
 import unittest
 import zlib
@@ -102,6 +104,35 @@ class SpecCheckTests(unittest.TestCase):
             replicate=True,
         )
         self.assertTrue(rep_ok.ok, f"Complete replicate spec should pass: {rep_ok}")
+
+    def test_banner_substring_does_not_bypass_vague_ban_and_missing_does_not_satisfy_replicate(self):
+        base = (REPO_ROOT / "framework" / "templates" / "frozen-ui-spec.md").read_text(encoding="utf-8")
+        # NEW-12: "Banner" contains "ban" as substring; must NOT trigger NEGATED_CONTEXT bypass
+        rep_banner = spec_check.verify_spec_text(base + "\nBanner: make it pop.\n")
+        self.assertFalse(rep_banner.ok)
+        self.assertTrue(rep_banner.vague_hits)
+
+        # NEW-13: Single MISSING must NOT satisfy 4 replicate domains AND unresolved MISSING must block ok
+        stripped = (
+            base.replace(".png", ".json")
+            .replace("图集", "结构").replace("底板", "区域").replace("frame", "box").replace("sprite", "node")
+            .replace("动效", "切换").replace("动画", "变化").replace("easing", "step")
+            .replace("粒子", "节点").replace("特效", "状态").replace("particle", "node")
+            .replace("音效", "日志").replace("audio", "log").replace("shadow", "tint").replace("阴影", "色值")
+            + "\n- ref-1080p.png\n- MISSING\n"
+        )
+        rep_bare = spec_check.verify_spec_text(stripped, replicate=True)
+        self.assertFalse(rep_bare.ok)
+        self.assertTrue(rep_bare.unresolved_missing)
+        self.assertGreaterEqual(len(rep_bare.missing_replicate_checks), 2)
+
+        # Even if all 4 domains are named, an unresolved MISSING item must still block ok=True
+        rep_unresolved = spec_check.verify_spec_text(
+            base + "\n- 原版参考图: orig.png\n- 图集底板 / 动效 / 粒子特效 / 音效与阴影\n- 粒子特效实现: MISSING\n",
+            replicate=True,
+        )
+        self.assertFalse(rep_unresolved.ok)
+        self.assertTrue(rep_unresolved.unresolved_missing)
 
 
 class VisualParityTests(unittest.TestCase):
@@ -217,6 +248,27 @@ class VisualParityTests(unittest.TestCase):
             self.assertEqual(rep["local_patch"]["width"], 2560)
             self.assertEqual(rep["local_patch"]["max_12x12_mismatch"], 144)
 
+    def test_rgba_alpha_zero_disappearance_caught_for_any_rgb_color(self):
+        # NEW-04: Disappearing UI element via alpha=0 must fail even if RGB channels match or are black/white
+        with tempfile.TemporaryDirectory() as tmp:
+            w, h = 96, 64
+            for label, color in (("red", (230, 30, 30)), ("black", (0, 0, 0)), ("white", (255, 255, 255))):
+                bg_rgba = [(120, 125, 130, 255)] * (w * h)
+                ref_rgba = list(bg_rgba)
+                cur_rgba = list(bg_rgba)
+                for y in range(16, 28):
+                    for x in range(16, 28):
+                        ref_rgba[y * w + x] = (color[0], color[1], color[2], 255)
+                        cur_rgba[y * w + x] = (color[0], color[1], color[2], 0)  # invisible!
+                ref_p = os.path.join(tmp, f"alpha_{label}_ref.png")
+                cur_p = os.path.join(tmp, f"alpha_{label}_cur.png")
+                visual_parity.write_png_rgba(ref_p, w, h, ref_rgba)
+                visual_parity.write_png_rgba(cur_p, w, h, cur_rgba)
+                rep = visual_parity.compare_images(ref_p, cur_p, eval_w=w, eval_h=h)
+                self.assertTrue(rep["alpha_evaluated"], label)
+                self.assertFalse(rep["passed"], f"RGBA alpha=0 disappearance for {label} MUST fail: {rep}")
+                self.assertEqual(rep["local_patch"]["max_12x12_mismatch"], 144, label)
+
 
 class ProfileResolverTests(unittest.TestCase):
     def _build_fixture(self, tmp):
@@ -282,6 +334,62 @@ class ProfileResolverTests(unittest.TestCase):
             with redirect_stderr(err_buf):
                 rc = cli.main(["resolve-profile", "--profile", str(prof), "--acceptance", str(acc)])
             self.assertEqual(rc, 2)
+
+    def test_empty_marker_substring_spoof_empty_fields_and_strict_sha_rejected(self):
+        # NEW-03: Empty marker, partial substring, empty entry/viewports, invalid SHA, and --strict empty SHA
+        with tempfile.TemporaryDirectory() as tmp:
+            proj, acc, sha = self._build_fixture(tmp)
+            prof = proj / "Docs" / "Current" / "ui-profile.md"
+            base = {
+                "project": "sample-tactics",
+                "fingerprint_marker": "sample- tactics",
+                "acceptance_sha256": sha,
+                "viewports": [[1920, 1080]],
+                "entry": "Boot -> Lobby",
+                "project_rules": ["AGENTS.md"],
+            }
+            for label, overrides in [
+                ("empty-marker", {"fingerprint_marker": ""}),
+                ("whitespace-marker", {"fingerprint_marker": "   "}),
+                ("substring-spoof", {"fingerprint_marker": "sample"}),
+                ("empty-entry", {"entry": ""}),
+                ("empty-viewports", {"viewports": []}),
+                ("bad-viewport-bool", {"viewports": [[True, 1080]]}),
+                ("malformed-sha", {"acceptance_sha256": "not-a-sha"}),
+            ]:
+                payload = dict(base, **overrides)
+                prof.write_text("# UI Profile\n```json\n" + json.dumps(payload) + "\n```\n", encoding="utf-8")
+                with self.assertRaises(ValueError, msg=f"case {label} should have failed"):
+                    profile_resolver.resolve_profile(prof, acc)
+
+            # strict=True rejects empty acceptance_sha256
+            empty_sha = dict(base, acceptance_sha256="")
+            prof.write_text("# UI Profile\n```json\n" + json.dumps(empty_sha) + "\n```\n", encoding="utf-8")
+            # non-strict succeeds
+            self.assertEqual(profile_resolver.resolve_profile(prof, acc, strict=False)["project"], "sample-tactics")
+            # strict fails
+            with self.assertRaises(ValueError):
+                profile_resolver.resolve_profile(prof, acc, strict=True)
+
+
+class SubprocessAndAdapterContractTests(unittest.TestCase):
+    def test_uux_cli_subprocess_exit_codes(self):
+        # ERR-TC-087: Real CLI subprocess contract check
+        uux = str(REPO_ROOT / "uux.py")
+        spec_tpl = str(REPO_ROOT / "framework" / "templates" / "frozen-ui-spec.md")
+        r_ok = subprocess.run([sys.executable, "-B", uux, "verify-spec", spec_tpl], capture_output=True, text=True)
+        self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
+        r_st = subprocess.run([sys.executable, "-B", uux, "selftest"], capture_output=True, text=True)
+        self.assertEqual(r_st.returncode, 0, r_st.stdout + r_st.stderr)
+
+    def test_unity_ugui_gate_uses_reference_canvas_instantiation(self):
+        # W15 / NEW-09: Verify Unity gate instantiates prefabs in 1920x1080 Canvas with finally cleanup
+        cs = (REPO_ROOT / "adapters" / "unity-ugui" / "UiAcceptanceGates.cs").read_text(encoding="utf-8")
+        self.assertIn("InspectInReferenceCanvas", cs)
+        self.assertIn("Canvas.ForceUpdateCanvases()", cs)
+        self.assertIn("GetWorldCorners", cs)
+        self.assertIn("DestroyImmediate(canvasGo)", cs)
+        self.assertIn("Assert.Inconclusive", cs)
 
 
 class SelftestSuiteTests(unittest.TestCase):

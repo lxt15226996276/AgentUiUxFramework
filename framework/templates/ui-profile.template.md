@@ -7,7 +7,7 @@
 {
   "project": "my-game-client",
   "fingerprint_marker": "project_id: my-game-client",
-  "framework_version": "0.2.0",
+  "framework_version": "0.2.1",
   "stack": "unity-ugui",
   "acceptance_sha256": "",
   "viewports": [

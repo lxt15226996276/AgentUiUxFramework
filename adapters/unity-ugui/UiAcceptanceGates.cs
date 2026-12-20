@@ -17,9 +17,75 @@ namespace AgentUiUx.EditorTests
     {
         private static readonly string[] PrefabRoots = { "Assets/GameAssets/UI", "Assets/UI" };
         private static readonly string[] EffectRoots = { "Assets/GameAssets/Effects", "Assets/Effects" };
+        private const float RefCanvasWidth = 1920f;
+        private const float RefCanvasHeight = 1080f;
 
         private static string[] ExistingFolders(string[] candidates) =>
             candidates.Where(AssetDatabase.IsValidFolder).ToArray();
+
+        /// <summary>
+        /// Instantiate a UI prefab under a temporary 1920x1080 reference Canvas and force layout rebuild
+        /// so stretch-anchored RectTransforms report real projected sizes instead of uninstantiated 0x0 rects.
+        /// Always cleans up the temporary Canvas inside finally.
+        /// </summary>
+        private static void InspectInReferenceCanvas(GameObject prefab, Action<GameObject, Rect> inspect)
+        {
+            var canvasGo = new GameObject("__UiAcceptanceGateCanvas", typeof(RectTransform), typeof(Canvas));
+            try
+            {
+                canvasGo.hideFlags = HideFlags.HideAndDontSave;
+                var canvas = canvasGo.GetComponent<Canvas>();
+                canvas.renderMode = RenderMode.ScreenSpaceOverlay;
+                var canvasRt = canvasGo.GetComponent<RectTransform>();
+                canvasRt.anchorMin = Vector2.zero;
+                canvasRt.anchorMax = Vector2.zero;
+                canvasRt.pivot = Vector2.zero;
+                canvasRt.position = Vector3.zero;
+                canvasRt.sizeDelta = new Vector2(RefCanvasWidth, RefCanvasHeight);
+
+                var instance = PrefabUtility.InstantiatePrefab(prefab, canvasGo.transform) as GameObject;
+                if (instance == null)
+                    instance = UnityEngine.Object.Instantiate(prefab, canvasGo.transform);
+                instance.hideFlags = HideFlags.HideAndDontSave;
+
+                Canvas.ForceUpdateCanvases();
+                if (instance.transform is RectTransform instRt)
+                    LayoutRebuilder.ForceRebuildLayoutImmediate(instRt);
+
+                var canvasCorners = new Vector3[4];
+                canvasRt.GetWorldCorners(canvasCorners);
+                var canvasRect = Rect.MinMaxRect(
+                    Mathf.Min(canvasCorners[0].x, canvasCorners[2].x),
+                    Mathf.Min(canvasCorners[0].y, canvasCorners[2].y),
+                    Mathf.Max(canvasCorners[0].x, canvasCorners[2].x),
+                    Mathf.Max(canvasCorners[0].y, canvasCorners[2].y)
+                );
+                inspect(instance, canvasRect);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(canvasGo);
+            }
+        }
+
+        private static (float width, float height, float area, float canvasCoverage) MeasureClampedCanvasProjection(RectTransform rt, Rect canvasRect)
+        {
+            var corners = new Vector3[4];
+            rt.GetWorldCorners(corners);
+            float minX = Mathf.Min(Mathf.Min(corners[0].x, corners[1].x), Mathf.Min(corners[2].x, corners[3].x));
+            float maxX = Mathf.Max(Mathf.Max(corners[0].x, corners[1].x), Mathf.Max(corners[2].x, corners[3].x));
+            float minY = Mathf.Min(Mathf.Min(corners[0].y, corners[1].y), Mathf.Min(corners[2].y, corners[3].y));
+            float maxY = Mathf.Max(Mathf.Max(corners[0].y, corners[1].y), Mathf.Max(corners[2].y, corners[3].y));
+            float cMinX = Mathf.Clamp(minX, canvasRect.xMin, canvasRect.xMax);
+            float cMaxX = Mathf.Clamp(maxX, canvasRect.xMin, canvasRect.xMax);
+            float cMinY = Mathf.Clamp(minY, canvasRect.yMin, canvasRect.yMax);
+            float cMaxY = Mathf.Clamp(maxY, canvasRect.yMin, canvasRect.yMax);
+            float w = Mathf.Max(0f, cMaxX - cMinX);
+            float h = Mathf.Max(0f, cMaxY - cMinY);
+            float area = w * h;
+            float canvasArea = Mathf.Max(1f, canvasRect.width * canvasRect.height);
+            return (w, h, area, area / canvasArea);
+        }
 
         [Test]
         public void R1_SlicedImages_MustHaveNonZeroBorder()
@@ -55,26 +121,32 @@ namespace AgentUiUx.EditorTests
             if (roots.Length == 0) Assert.Ignore("No configured UI prefab folders found yet.");
 
             var issues = new List<string>();
+            int checkedPrefabs = 0;
             foreach (string guid in AssetDatabase.FindAssets("t:Prefab", roots))
             {
                 string path = AssetDatabase.GUIDToAssetPath(guid);
                 var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
                 if (prefab == null) continue;
-                foreach (var img in prefab.GetComponentsInChildren<Image>(true))
+                checkedPrefabs++;
+                InspectInReferenceCanvas(prefab, (instance, canvasRect) =>
                 {
-                    if (img.sprite != null) continue;
-                    if (img.color.a < 0.02f) continue;
-                    if (img.GetComponent<Selectable>() != null) continue;
-                    string n = img.transform.name;
-                    if (n.IndexOf("Dim", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        n.IndexOf("Mask", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        n.IndexOf("Blocker", StringComparison.OrdinalIgnoreCase) >= 0) continue;
-                    var rt = img.rectTransform;
-                    float plateArea = rt.rect.width * rt.rect.height;
-                    if (plateArea >= 40000f) // >= ~200x200px plate standing in for original chrome
-                        issues.Add($"{path} :: {AnimationUtility.CalculateTransformPath(rt, prefab.transform)} ({rt.rect.width:F0}x{rt.rect.height:F0} {img.color})");
-                }
+                    foreach (var img in instance.GetComponentsInChildren<Image>(true))
+                    {
+                        if (img.sprite != null) continue;
+                        if (img.color.a < 0.02f) continue;
+                        if (img.GetComponent<Selectable>() != null) continue;
+                        string n = img.transform.name;
+                        if (n.IndexOf("Dim", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            n.IndexOf("Mask", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            n.IndexOf("Blocker", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                        var rt = img.rectTransform;
+                        var proj = MeasureClampedCanvasProjection(rt, canvasRect);
+                        if (proj.area >= 40000f) // >= ~200x200px projected plate standing in for original chrome
+                            issues.Add($"{path} :: {AnimationUtility.CalculateTransformPath(rt, instance.transform)} ({proj.width:F0}x{proj.height:F0} area={proj.area:F0} {img.color})");
+                    }
+                });
             }
+            if (checkedPrefabs == 0) Assert.Inconclusive("No UI prefabs found under configured PrefabRoots.");
             Assert.IsEmpty(issues, "Opaque sprite-less plates >= ~200x200 used as panel chrome/backgrounds are banned in replication mode — use original atlas slices:\n" + string.Join("\n", issues));
         }
 
@@ -192,23 +264,30 @@ namespace AgentUiUx.EditorTests
             if (roots.Length == 0) Assert.Ignore("No configured UI prefab folders found yet.");
 
             var issues = new List<string>();
+            int checkedPrefabs = 0;
             foreach (string guid in AssetDatabase.FindAssets("t:Prefab", roots))
             {
                 string path = AssetDatabase.GUIDToAssetPath(guid);
                 var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
                 if (prefab == null) continue;
-                foreach (var g in prefab.GetComponentsInChildren<Graphic>(true))
+                checkedPrefabs++;
+                InspectInReferenceCanvas(prefab, (instance, canvasRect) =>
                 {
-                    if (!g.raycastTarget || g.color.a >= 0.02f) continue;
-                    if (g.GetComponent<Selectable>() != null) continue;
-                    if (g.name.IndexOf("Dim", StringComparison.OrdinalIgnoreCase) >= 0 ||
-                        g.name.IndexOf("Blocker", StringComparison.OrdinalIgnoreCase) >= 0) continue;
-                    var rt = g.rectTransform;
-                    bool fullStretch = (rt.anchorMax.x - rt.anchorMin.x) >= 0.8f && (rt.anchorMax.y - rt.anchorMin.y) >= 0.8f;
-                    if (fullStretch)
-                        issues.Add($"{path} :: {AnimationUtility.CalculateTransformPath(rt, prefab.transform)}");
-                }
+                    foreach (var g in instance.GetComponentsInChildren<Graphic>(true))
+                    {
+                        if (!g.raycastTarget || g.color.a >= 0.02f) continue;
+                        if (g.GetComponent<Selectable>() != null) continue;
+                        if (g.name.IndexOf("Dim", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            g.name.IndexOf("Blocker", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                        var rt = g.rectTransform;
+                        var proj = MeasureClampedCanvasProjection(rt, canvasRect);
+                        // Flag any invisible raycast Graphic covering >= 64% of the 1920x1080 viewport (matches >= 0.8x0.8 real projected coverage)
+                        if (proj.canvasCoverage >= 0.64f)
+                            issues.Add($"{path} :: {AnimationUtility.CalculateTransformPath(rt, instance.transform)} ({proj.width:F0}x{proj.height:F0} cov={proj.canvasCoverage:P0})");
+                    }
+                });
             }
+            if (checkedPrefabs == 0) Assert.Inconclusive("No UI prefabs found under configured PrefabRoots.");
             Assert.IsEmpty(issues, "Invisible full-screen Graphic with raycastTarget=true blocks player clicks:\n" + string.Join("\n", issues));
         }
 

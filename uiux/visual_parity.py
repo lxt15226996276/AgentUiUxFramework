@@ -51,8 +51,30 @@ def write_png_rgb(path, width, height, rgb_pixels):
         f.write(PNG_SIG + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b""))
 
 
-def read_png_rgb(path):
-    """Decode non-interlaced 8-bit RGB (color_type=2) or RGBA (color_type=6) PNG via stdlib."""
+def write_png_rgba(path, width, height, rgba_pixels):
+    """Write an 8-bit RGBA PNG using only Python stdlib (`zlib` + `struct`)."""
+    raw = bytearray()
+    idx = 0
+    for _ in range(height):
+        raw.append(0)
+        for _ in range(width):
+            r, g, b, a = rgba_pixels[idx]
+            raw.extend((r & 255, g & 255, b & 255, a & 255))
+            idx += 1
+
+    def chunk(tag, data):
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)
+    idat = zlib.compress(bytes(raw), 6)
+    os.makedirs(os.path.dirname(os.path.abspath(path)) or ".", exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(PNG_SIG + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b""))
+
+
+def read_png_rgba(path):
+    """Decode non-interlaced 8-bit RGB (color_type=2) or RGBA (color_type=6) PNG via stdlib, preserving alpha."""
     with open(path, "rb") as f:
         data = f.read()
     if not data.startswith(PNG_SIG):
@@ -78,6 +100,7 @@ def read_png_rgb(path):
     raw = zlib.decompress(b"".join(idat_parts))
     prev = bytearray(stride)
     pixels = []
+    has_transparency = False
     offset = 0
     for _ in range(height):
         ftype = raw[offset]
@@ -100,9 +123,24 @@ def read_png_rgb(path):
                 up_left = prev[i - bpp] if i >= bpp else 0
                 cur[i] = (cur[i] + _paeth(left, prev[i], up_left)) & 255
         prev = cur
-        for x in range(0, stride, bpp):
-            pixels.append((cur[x], cur[x + 1], cur[x + 2]))
-    return width, height, pixels
+        if bpp == 4:
+            for x in range(0, stride, 4):
+                a = cur[x + 3]
+                if a < 255:
+                    has_transparency = True
+                pixels.append((cur[x], cur[x + 1], cur[x + 2], a))
+        else:
+            for x in range(0, stride, 3):
+                pixels.append((cur[x], cur[x + 1], cur[x + 2], 255))
+    return width, height, pixels, has_transparency
+
+
+def read_png_rgb(path):
+    """Decode non-interlaced 8-bit RGB/RGBA PNG via stdlib (returns opaque RGB; alpha composited on black)."""
+    w, h, rgba, has_t = read_png_rgba(path)
+    if not has_t:
+        return w, h, [(r, g, b) for r, g, b, _ in rgba]
+    return w, h, [((r * a + 127) // 255, (g * a + 127) // 255, (b * a + 127) // 255) for r, g, b, a in rgba]
 
 
 def _resize_nearest(width, height, pixels, dst_w, dst_h):
@@ -118,24 +156,66 @@ def _resize_nearest(width, height, pixels, dst_w, dst_h):
     return out
 
 
-def _load_native_bytes(path):
-    """Return (width, height, flat RGB bytes length w*h*3) for fast high-res native patch parity."""
+def _composite_rgba_bytes(rgba_buf, bg_val):
+    """Composite flat RGBA bytes onto a solid monochrome backdrop (0=black, 255=white) -> flat RGB bytes."""
+    n_px = len(rgba_buf) // 4
+    out = bytearray(n_px * 3)
+    oi = 0
+    for ii in range(0, len(rgba_buf), 4):
+        a = rgba_buf[ii + 3]
+        if a == 255:
+            out[oi] = rgba_buf[ii]
+            out[oi + 1] = rgba_buf[ii + 1]
+            out[oi + 2] = rgba_buf[ii + 2]
+        elif a == 0:
+            out[oi] = bg_val
+            out[oi + 1] = bg_val
+            out[oi + 2] = bg_val
+        else:
+            inv = 255 - a
+            bg_term = bg_val * inv + 127
+            out[oi] = (rgba_buf[ii] * a + bg_term) // 255
+            out[oi + 1] = (rgba_buf[ii + 1] * a + bg_term) // 255
+            out[oi + 2] = (rgba_buf[ii + 2] * a + bg_term) // 255
+        oi += 3
+    return bytes(out)
+
+
+def _rgba_has_transparency(rgba_buf):
+    for ii in range(3, len(rgba_buf), 4):
+        if rgba_buf[ii] < 255:
+            return True
+    return False
+
+
+def _load_native_rgba(path):
+    """Return (width, height, flat RGBA bytes length w*h*4, has_transparency)."""
     try:
         from PIL import Image  # optional enhancement
         with Image.open(path) as src:
-            im = src.convert("RGB")
+            has_alpha_mode = ("A" in src.getbands()) or (src.mode == "P" and "transparency" in src.info)
+            im = src.convert("RGBA")
             w, h = im.size
-            return w, h, im.tobytes()
+            raw = im.tobytes()
+            has_t = _rgba_has_transparency(raw) if has_alpha_mode else False
+            return w, h, raw, has_t
     except ImportError:
-        w, h, px = read_png_rgb(path)
-        buf = bytearray(w * h * 3)
+        w, h, px, has_t = read_png_rgba(path)
+        buf = bytearray(w * h * 4)
         idx = 0
-        for r, g, b in px:
+        for r, g, b, a in px:
             buf[idx] = r
             buf[idx + 1] = g
             buf[idx + 2] = b
-            idx += 3
-        return w, h, bytes(buf)
+            buf[idx + 3] = a
+            idx += 4
+        return w, h, bytes(buf), has_t
+
+
+def _load_native_bytes(path, bg_val=0):
+    """Return (width, height, flat RGB bytes length w*h*3) composited over bg_val."""
+    w, h, rgba, _ = _load_native_rgba(path)
+    return w, h, _composite_rgba_bytes(rgba, bg_val)
 
 
 def _pixels_to_bytes(pixels):
@@ -302,17 +382,30 @@ def _crop_block(pixels, width, x0, y0, x1, y1):
     return out
 
 
-def _load_resized_rgb(path, eval_w, eval_h):
+def _load_resized_rgb(path, eval_w, eval_h, bg_val=0):
     try:
         from PIL import Image  # optional enhancement
         resample = getattr(Image, "Resampling", Image).BILINEAR
         with Image.open(path) as src:
-            im = src.convert("RGB").resize((eval_w, eval_h), resample)
-            raw = im.tobytes()
+            rgba = src.convert("RGBA")
+            bg = Image.new("RGBA", rgba.size, (bg_val, bg_val, bg_val, 255))
+            comp = Image.alpha_composite(bg, rgba).convert("RGB").resize((eval_w, eval_h), resample)
+            raw = comp.tobytes()
             return [(raw[i], raw[i + 1], raw[i + 2]) for i in range(0, len(raw), 3)]
     except ImportError:
-        w, h, px = read_png_rgb(path)
-        return _resize_nearest(w, h, px, eval_w, eval_h)
+        w, h, px, has_t = read_png_rgba(path)
+        if not has_t:
+            rgb = [(r, g, b) for r, g, b, _ in px]
+        else:
+            rgb = [
+                (
+                    (r * a + bg_val * (255 - a) + 127) // 255,
+                    (g * a + bg_val * (255 - a) + 127) // 255,
+                    (b * a + bg_val * (255 - a) + 127) // 255,
+                )
+                for r, g, b, a in px
+            ]
+        return _resize_nearest(w, h, rgb, eval_w, eval_h)
 
 
 def _crop_bytes_as_pixels(buf, width, x0, y0, x1, y1):
@@ -326,12 +419,12 @@ def _crop_bytes_as_pixels(buf, width, x0, y0, x1, y1):
     return out
 
 
-def compare_images(ref_path, cur_path, side_by_side_out="", json_out="",
-                   eval_w=360, eval_h=204, min_overall=0.75, min_block=0.60,
-                   patch_radius=2, patch_channel_tol=48, patch_size=12, patch_fail_threshold=72,
-                   critical_regions=None):
-    ref_px = _load_resized_rgb(ref_path, eval_w, eval_h)
-    cur_px = _load_resized_rgb(cur_path, eval_w, eval_h)
+def _evaluate_backdrop(ref_path, cur_path, rw, rh, ref_rgba, cw, ch, cur_rgba, bg_val,
+                       eval_w, eval_h, min_overall, min_block,
+                       patch_radius, patch_channel_tol, patch_size, patch_fail_threshold,
+                       critical_regions):
+    ref_px = _load_resized_rgb(ref_path, eval_w, eval_h, bg_val=bg_val)
+    cur_px = _load_resized_rgb(cur_path, eval_w, eval_h, bg_val=bg_val)
     overall = region_metrics(ref_px, cur_px)
     bw, bh = eval_w // 3, eval_h // 3
     grid = []
@@ -346,20 +439,20 @@ def compare_images(ref_path, cur_path, side_by_side_out="", json_out="",
             if worst is None or cell["pearson"] < worst["pearson"]:
                 worst = cell
 
-    # Bidirectional +-2px local patch gate natively up to 4K+ (10M px) when dimensions match (covers 2560x1440 & 3840x2160!)
-    rw, rh, ref_native_buf = _load_native_bytes(ref_path)
-    cw, ch, cur_native_buf = _load_native_bytes(cur_path)
     if (rw, rh) == (cw, ch) and (rw * rh) <= 10_000_000:
-        lp_w, lp_h, lp_ref_buf, lp_cur_buf = rw, rh, ref_native_buf, cur_native_buf
+        lp_w, lp_h = rw, rh
+        lp_ref_buf = _composite_rgba_bytes(ref_rgba, bg_val)
+        lp_cur_buf = _composite_rgba_bytes(cur_rgba, bg_val)
     else:
-        lp_w, lp_h, lp_ref_buf, lp_cur_buf = eval_w, eval_h, _pixels_to_bytes(ref_px), _pixels_to_bytes(cur_px)
+        lp_w, lp_h = eval_w, eval_h
+        lp_ref_buf = _pixels_to_bytes(ref_px)
+        lp_cur_buf = _pixels_to_bytes(cur_px)
     local_patch = analyze_local_patch_parity(
         lp_ref_buf, lp_cur_buf, lp_w, lp_h,
         radius=patch_radius, channel_tol=patch_channel_tol,
         patch_size=patch_size, fail_threshold=patch_fail_threshold,
     )
 
-    # Optional named critical regions: strict int bounds (reject float like -0.5!), any out-of-bounds/skipped -> PARTIAL_COVERAGE FAIL!
     cr_results = []
     cr_skipped = []
     cr_failed = []
@@ -397,9 +490,72 @@ def compare_images(ref_path, cur_path, side_by_side_out="", json_out="",
         and not partial_coverage
         and not cr_failed
     )
+    return {
+        "passed": passed,
+        "partial_coverage": partial_coverage,
+        "overall": overall,
+        "worst_block": worst,
+        "local_patch": local_patch,
+        "blocks_3x3": grid,
+        "critical_regions": {"checked": cr_results, "skipped": cr_skipped, "failed": cr_failed},
+        "_ref_px": ref_px,
+        "_cur_px": cur_px,
+    }
+
+
+def compare_images(ref_path, cur_path, side_by_side_out="", json_out="",
+                   eval_w=360, eval_h=204, min_overall=0.75, min_block=0.60,
+                   patch_radius=2, patch_channel_tol=48, patch_size=12, patch_fail_threshold=72,
+                   critical_regions=None):
+    rw, rh, ref_rgba, ref_has_alpha = _load_native_rgba(ref_path)
+    cw, ch, cur_rgba, cur_has_alpha = _load_native_rgba(cur_path)
+    has_transparency = ref_has_alpha or cur_has_alpha
+
+    dark = _evaluate_backdrop(
+        ref_path, cur_path, rw, rh, ref_rgba, cw, ch, cur_rgba, 0,
+        eval_w, eval_h, min_overall, min_block,
+        patch_radius, patch_channel_tol, patch_size, patch_fail_threshold, critical_regions,
+    )
+    if has_transparency:
+        light = _evaluate_backdrop(
+            ref_path, cur_path, rw, rh, ref_rgba, cw, ch, cur_rgba, 255,
+            eval_w, eval_h, min_overall, min_block,
+            patch_radius, patch_channel_tol, patch_size, patch_fail_threshold, critical_regions,
+        )
+        # Pick the failing / stricter backdrop as the primary reported view so alpha regressions never hide!
+        primary = light if (dark["passed"] and not light["passed"]) else (
+            dark if (not dark["passed"] and light["passed"]) else (
+                light if light["local_patch"]["max_12x12_mismatch"] > dark["local_patch"]["max_12x12_mismatch"] else dark
+            )
+        )
+        passed = dark["passed"] and light["passed"]
+        partial_coverage = dark["partial_coverage"] or light["partial_coverage"]
+        alpha_backdrops = {
+            "dark": {
+                "passed": dark["passed"],
+                "overall": dark["overall"],
+                "worst_block": dark["worst_block"],
+                "max_12x12_mismatch": dark["local_patch"]["max_12x12_mismatch"],
+            },
+            "light": {
+                "passed": light["passed"],
+                "overall": light["overall"],
+                "worst_block": light["worst_block"],
+                "max_12x12_mismatch": light["local_patch"]["max_12x12_mismatch"],
+            },
+        }
+    else:
+        primary = dark
+        passed = dark["passed"]
+        partial_coverage = dark["partial_coverage"]
+        alpha_backdrops = None
+
+    ref_px = primary["_ref_px"]
+    cur_px = primary["_cur_px"]
     report = {
         "passed": passed,
         "partial_coverage": partial_coverage,
+        "alpha_evaluated": has_transparency,
         "thresholds": {
             "min_overall_pearson": min_overall,
             "min_block_pearson": min_block,
@@ -408,16 +564,14 @@ def compare_images(ref_path, cur_path, side_by_side_out="", json_out="",
             "patch_size": patch_size,
             "patch_fail_threshold": patch_fail_threshold,
         },
-        "overall": overall,
-        "worst_block": worst,
-        "local_patch": local_patch,
-        "blocks_3x3": grid,
-        "critical_regions": {
-            "checked": cr_results,
-            "skipped": cr_skipped,
-            "failed": cr_failed,
-        },
+        "overall": primary["overall"],
+        "worst_block": primary["worst_block"],
+        "local_patch": primary["local_patch"],
+        "blocks_3x3": primary["blocks_3x3"],
+        "critical_regions": primary["critical_regions"],
     }
+    if alpha_backdrops is not None:
+        report["alpha_backdrops"] = alpha_backdrops
 
     if side_by_side_out:
         gutter = 8

@@ -55,6 +55,7 @@ def run_selftest(verbose=True):
     for label, mutated, field_name in [
         ("vague-zh", VALID_SPEC_SAMPLE + "\n整体背景再做得更高级一点，适当留白。\n", "vague_hits"),
         ("vague-en", VALID_SPEC_SAMPLE + "\nPlease make it pop and look nicer.\n", "vague_hits"),
+        ("vague-banner-boundary", VALID_SPEC_SAMPLE + "\nBanner: make it pop.\n", "vague_hits"),
         ("missing-section", "\n".join(VALID_SPEC_SAMPLE.splitlines()[:10]), "missing_sections"),
         ("missing-hex", VALID_SPEC_SAMPLE.replace("#141A26E0", "dark").replace("#E6A13C", "gold").replace("#D94848", "red"), "missing_metrics"),
     ]:
@@ -62,6 +63,13 @@ def run_selftest(verbose=True):
         rep = spec_check.verify_spec_text(mutated)
         if rep.ok or not getattr(rep, field_name):
             fails.append(f"spec fault-injection {label} was NOT caught")
+
+    # 1b) Replicate mode: bare MISSING must NEVER pass or satisfy all 4 domains
+    checks += 1
+    bare_missing = VALID_SPEC_SAMPLE.replace("frame", "box").replace("shadow", "tint") + "\n- orig.png\n- MISSING\n"
+    rep_bm = spec_check.verify_spec_text(bare_missing, replicate=True)
+    if rep_bm.ok or not rep_bm.unresolved_missing:
+        fails.append(f"replicate bare MISSING was NOT blocked: {rep_bm}")
 
     # 2) Visual parity 3x3 localized defect detection (pure stdlib PNG)
     with tempfile.TemporaryDirectory() as tmp:

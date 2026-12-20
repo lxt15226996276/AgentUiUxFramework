@@ -36,17 +36,23 @@ NUMERIC_SIGNALS = [
     ("timing_metric", re.compile(r"\b\d+(?:\.\d+)?\s*(?:ms|s)\b", re.I)),
 ]
 
-NEGATED_CONTEXT = re.compile(r"(禁止|严禁|不得|禁用|避免|forbid|ban|never use|avoid|anti-pattern)", re.I)
+NEGATED_CONTEXT = re.compile(
+    r"(禁止|严禁|不得|禁用|避免|\bforbid(?:den)?\b|\bban(?:ned)?\b|\bnever\s+use\b|\bavoid\b|\banti-pattern\b)",
+    re.I,
+)
 
 # Extra strict gates for `--replicate` specs (1:1 port / remake of an existing game or app):
 # Prevents JSON-only blind ports and silent dropping of art chrome, motion, VFX/shaders, or audio/typography.
+# Notice: bare `MISSING` or `N/A` NEVER satisfies all domains; unresolved `MISSING` items block approval.
 REPLICATE_SIGNALS = [
     ("visual_reference_png", re.compile(r"[^\s`\"']+\.png\b", re.I)),
-    ("chrome_original_atlas", re.compile(r"图集|底板|切图|外框|sprite|atlas|chrome|frame|MISSING|N/A", re.I)),
-    ("motion_tween_anim", re.compile(r"动效|动画|折叠|缩放|曲线|tween|anim|easing|MISSING|N/A", re.I)),
-    ("vfx_or_shader", re.compile(r"粒子|特效|shader|置灰|流光|particle|vfx|grayscale|MISSING|N/A", re.I)),
-    ("audio_or_artfont", re.compile(r"音效|音频|艺术字|描边|阴影|audio|sfx|sound|outline|shadow|MISSING|N/A", re.I)),
+    ("chrome_original_atlas", re.compile(r"图集|底板|切图|外框|\bsprite\b|\batlas\b|\bchrome\b|\bframe\b", re.I)),
+    ("motion_tween_anim", re.compile(r"动效|动画|折叠|缩放|曲线|\btween\b|\banim(?:ation)?\b|\beasing\b", re.I)),
+    ("vfx_or_shader", re.compile(r"粒子|特效|\bshader\b|置灰|流光|\bparticle\b|\bvfx\b|\bgrayscale\b", re.I)),
+    ("audio_or_artfont", re.compile(r"音效|音频|艺术字|描边|阴影|\baudio\b|\bsfx\b|\bsound\b|\boutline\b|\bshadow\b", re.I)),
 ]
+
+MISSING_TOKEN_RE = re.compile(r"\bMISSING\b")
 
 
 @dataclass
@@ -56,6 +62,7 @@ class SpecReport:
     vague_hits: list = field(default_factory=list)
     missing_metrics: list = field(default_factory=list)
     missing_replicate_checks: list = field(default_factory=list)
+    unresolved_missing: list = field(default_factory=list)
 
 
 def verify_spec_text(text, replicate=False):
@@ -63,21 +70,34 @@ def verify_spec_text(text, replicate=False):
     missing_sec = [name for name, rx in REQUIRED_SECTIONS if not rx.search(headings)]
 
     vague = []
+    unresolved_missing = []
     for line_no, line in enumerate(text.splitlines(), 1):
-        if NEGATED_CONTEXT.search(line):
-            continue  # allow lines that explicitly forbid vague words
-        for label, rx in VAGUE_PATTERNS:
-            m = rx.search(line)
-            if m:
-                vague.append({"line": line_no, "rule": label, "match": m.group(0), "context": line.strip()[:100]})
+        negated = bool(NEGATED_CONTEXT.search(line))
+        if not negated:
+            for label, rx in VAGUE_PATTERNS:
+                m = rx.search(line)
+                if m:
+                    vague.append({"line": line_no, "rule": label, "match": m.group(0), "context": line.strip()[:100]})
+        if replicate and MISSING_TOKEN_RE.search(line):
+            # Allow meta-instructions describing the MISSING policy (e.g., "标 MISSING 交用户裁定"),
+            # but block any concrete unresolved MISSING declaration in a frozen replicate spec.
+            if not re.search(r"(须显式标|标为|标记为|mark\s+as|label\s+as|if\s+missing)", line, re.I):
+                unresolved_missing.append({"line": line_no, "context": line.strip()[:100]})
 
     missing_num = [name for name, rx in NUMERIC_SIGNALS if not rx.search(text)]
     missing_rep = [name for name, rx in REPLICATE_SIGNALS if not rx.search(text)] if replicate else []
-    ok = (not missing_sec) and (not vague) and (not missing_num) and (not missing_rep)
+    ok = (
+        (not missing_sec)
+        and (not vague)
+        and (not missing_num)
+        and (not missing_rep)
+        and (not unresolved_missing)
+    )
     return SpecReport(
         ok=ok,
         missing_sections=missing_sec,
         vague_hits=vague,
         missing_metrics=missing_num,
         missing_replicate_checks=missing_rep,
+        unresolved_missing=unresolved_missing,
     )
