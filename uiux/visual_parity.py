@@ -451,10 +451,14 @@ def _evaluate_backdrop(ref_path, cur_path, rw, rh, ref_rgba, cw, ch, cur_rgba, b
             if worst is None or cell["pearson"] < worst["pearson"]:
                 worst = cell
 
-    if (rw, rh) == (cw, ch) and (rw * rh) <= 10_000_000:
+    if (rw * rh) <= 10_000_000:
         lp_w, lp_h = rw, rh
         lp_ref_buf = _composite_rgba_bytes(ref_rgba, bg_val)
-        lp_cur_buf = _composite_rgba_bytes(cur_rgba, bg_val)
+        if (rw, rh) == (cw, ch):
+            lp_cur_buf = _composite_rgba_bytes(cur_rgba, bg_val)
+        else:
+            # Evaluate mismatched-dimension candidate at reference native resolution so a 1px width/height change NEVER downsamples away 12x12 defects!
+            lp_cur_buf = _pixels_to_bytes(_load_resized_rgb(cur_path, rw, rh, bg_val=bg_val))
     else:
         lp_w, lp_h = eval_w, eval_h
         lp_ref_buf = _pixels_to_bytes(ref_px)

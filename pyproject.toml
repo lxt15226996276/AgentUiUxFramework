@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "agent-uiux-framework"
-version = "0.2.2"
+version = "0.2.3"
 description = "Spec-frozen, machine-verifiable UI/UX engineering and 5-round visual acceptance framework for AI coding agents (Unity uGUI & Web/MiniGame)."
 readme = "README.md"
 license = {text = "MIT"}

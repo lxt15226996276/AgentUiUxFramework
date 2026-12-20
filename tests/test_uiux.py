@@ -260,6 +260,24 @@ class VisualParityTests(unittest.TestCase):
             self.assertEqual(rep["local_patch"]["width"], 2560)
             self.assertEqual(rep["local_patch"]["max_12x12_mismatch"], 144)
 
+            # +1px width mismatch (2561x1440) with the same 12x12 marker deleted MUST STILL evaluate at 2560x1440 and FAIL!
+            w_plus = w + 1
+            cur_plus_p = os.path.join(tmp, "qhd_cur_2561.png")
+            raw_p = bytearray()
+            row_plus = bytes([235, 235, 235] * w_plus)
+            for _ in range(h):
+                raw_p.append(0)
+                raw_p.extend(row_plus)
+            def ch2(tag, d):
+                return struct.pack(">I", len(d)) + tag + d + struct.pack(">I", zlib.crc32(tag + d) & 0xFFFFFFFF)
+            ihdr_p = struct.pack(">IIBBBBB", w_plus, h, 8, 2, 0, 0, 0)
+            with open(cur_plus_p, "wb") as fp:
+                fp.write(visual_parity.PNG_SIG + ch2(b"IHDR", ihdr_p) + ch2(b"IDAT", zlib.compress(bytes(raw_p), 1)) + ch2(b"IEND", b""))
+            rep_plus = visual_parity.compare_images(ref_p, cur_plus_p)
+            self.assertFalse(rep_plus["passed"], "2561x1440 (+1px width) 12x12 marker deletion MUST NOT bypass via 360x204 downsampling")
+            self.assertEqual(rep_plus["local_patch"]["width"], 2560)
+            self.assertGreaterEqual(rep_plus["local_patch"]["max_12x12_mismatch"], 72)
+
     def test_rgba_alpha_zero_disappearance_caught_for_any_rgb_color(self):
         # NEW-04: Disappearing UI element via alpha=0 must fail even if RGB channels match or are black/white
         with tempfile.TemporaryDirectory() as tmp:
