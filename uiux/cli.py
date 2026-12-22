@@ -34,6 +34,8 @@ def main(argv=None):
     pa.add_argument("--critical-regions", default="", help="optional JSON file of critical regions [{id|name,x,y,w,h}]")
     pa.add_argument("--locked-regions", default="", help="reviewer-frozen critical region lock JSON ({viewport,state,regions:[...]})")
     pa.add_argument("--state", default=None, help="UI state name verified against --locked-regions")
+    pa.add_argument("--expect-lock-sha256", default=None, help="independent reviewer-frozen 64-hex SHA-256 of canonical locked regions spec")
+    pa.add_argument("--expect-ref-sha256", default=None, help="independent reviewer-frozen 64-hex SHA-256 of reference PNG")
 
     pr = sub.add_parser("resolve-profile", help="verify project ui-profile.md against fingerprint and acceptance SHA-256")
     pr.add_argument("--profile", required=True)
@@ -72,7 +74,8 @@ def main(argv=None):
             with open(a.critical_regions, encoding="utf-8") as f:
                 cr = json.load(f)
         lr = None
-        if a.locked_regions:
+        lr_supplied = bool(a.locked_regions)
+        if lr_supplied:
             with open(a.locked_regions, encoding="utf-8") as f:
                 lr = json.load(f)
         rep = visual_parity.compare_images(
@@ -81,6 +84,9 @@ def main(argv=None):
             patch_size=a.patch_size, patch_channel_tol=a.patch_tol,
             patch_fail_threshold=a.patch_fail_threshold,
             critical_regions=cr, locked_regions=lr, state=a.state,
+            expected_lock_sha256=a.expect_lock_sha256,
+            expected_ref_sha256=a.expect_ref_sha256,
+            locked_regions_supplied=lr_supplied,
         )
         print(json.dumps(rep, ensure_ascii=False, indent=2))
         return 0 if rep["passed"] else 1

@@ -152,8 +152,48 @@ def run_selftest(verbose=True):
             fails.append(f"W2-05 5x5 red badge deletion was NOT caught in locked region B: {r_caught['critical_regions']}")
         checks += 1
         r_good = visual_parity.compare_images(p_br, p_br, eval_w=bw, eval_h=bh, locked_regions=locked_spec, state="normal")
-        if not r_good["passed"] or r_good["partial_coverage"] or r_good["coverage_mode"] != "locked":
-            fails.append(f"W2-05 identical locked [A,B] frame failed: {r_good}")
+        if not r_good["passed"] or r_good["partial_coverage"] or r_good["coverage_mode"] != "locked_unanchored":
+            fails.append(f"W2-05 identical unanchored locked [A,B] frame unexpected: {r_good}")
+
+        # 2d) Wave A: ONLY dual-anchored (lock SHA + ref SHA) earns coverage_mode='locked' & anchor_verified=True
+        expected_lock_sha = r_good["critical_regions"]["locked"]["locked_spec_sha256"]
+        expected_ref_sha = r_good["ref_sha256"]
+        checks += 1
+        r_anchored_ok = visual_parity.compare_images(
+            p_br, p_br, eval_w=bw, eval_h=bh, locked_regions=locked_spec, state="normal",
+            expected_lock_sha256=expected_lock_sha, expected_ref_sha256=expected_ref_sha,
+        )
+        if (
+            not r_anchored_ok["passed"]
+            or r_anchored_ok["partial_coverage"]
+            or r_anchored_ok["coverage_mode"] != "locked"
+            or not r_anchored_ok["critical_regions"]["locked"]["anchor_verified"]
+        ):
+            fails.append(f"Wave A dual-anchored locked [A,B] failed: {r_anchored_ok}")
+        checks += 1
+        r_single_anchor = visual_parity.compare_images(
+            p_br, p_br, eval_w=bw, eval_h=bh, locked_regions=locked_spec, state="normal",
+            expected_lock_sha256=expected_lock_sha,
+        )
+        if r_single_anchor["coverage_mode"] != "locked_unanchored" or r_single_anchor["critical_regions"]["locked"]["anchor_verified"]:
+            fails.append(f"Wave A single-anchor must NOT claim locked/anchor_verified: {r_single_anchor['critical_regions']['locked']}")
+
+        reg_b_left12 = {"id": "B", "name": "B", "x": 186, "y": 98, "w": 9, "h": 9}
+        for lbl, cur_img, bad_lock, exp_sha, exp_ref, sup in (
+            ("bare_list_A", p_bc, [reg_a], None, None, True),
+            ("null_lock", p_br, None, None, None, True),
+            ("list_state", p_br, {"viewport": [bw, bh], "state": [], "regions": [reg_a, reg_b]}, None, None, True),
+            ("narrowed_lock_A", p_bc, {"viewport": [bw, bh], "state": "normal", "regions": [reg_a]}, expected_lock_sha, None, True),
+            ("shifted_B_12px", p_bc, {"viewport": [bw, bh], "state": "normal", "regions": [reg_a, reg_b_left12]}, expected_lock_sha, None, True),
+            ("identical_wrong_ref_sha", p_br, locked_spec, expected_lock_sha, "0" * 64, True),
+        ):
+            checks += 1
+            r_spoof = visual_parity.compare_images(
+                p_br, cur_img, eval_w=bw, eval_h=bh, locked_regions=bad_lock, state="normal",
+                expected_lock_sha256=exp_sha, expected_ref_sha256=exp_ref, locked_regions_supplied=sup,
+            )
+            if r_spoof["passed"] or not r_spoof["partial_coverage"] or r_spoof["coverage_mode"] != "invalid_locked":
+                fails.append(f"Wave A lock spoof {lbl} was NOT blocked cleanly: mode={r_spoof['coverage_mode']} {r_spoof['critical_regions']}")
 
         # 3) Profile resolver baseline + 3 fault injections
         proj = os.path.join(tmp, "proj")

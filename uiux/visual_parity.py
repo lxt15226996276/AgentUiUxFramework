@@ -12,6 +12,8 @@ Zero-dependency design:
   - Automatically upgrades to `Pillow` (if installed) to support JPEG/WebP/resizing and annotated
     text headers on side-by-side comparison sheets.
 """
+import hashlib
+import io
 import json
 import math
 import os
@@ -19,6 +21,35 @@ import struct
 import zlib
 
 PNG_SIG = b"\x89PNG\r\n\x1a\n"
+
+
+def file_sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as fp:
+        while True:
+            chunk = fp.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def canonical_locked_spec_sha256(viewport, state, regions):
+    """Deterministic 64-hex SHA-256 over reviewer-frozen (viewport x state x sorted id/bbox)."""
+    canon_regions = sorted(
+        (
+            {"id": str(r["id"]), "x": int(r["x"]), "y": int(r["y"]), "w": int(r["w"]), "h": int(r["h"])}
+            for r in (regions or [])
+        ),
+        key=lambda item: item["id"],
+    )
+    payload = {
+        "viewport": [int(viewport[0]), int(viewport[1])] if viewport else None,
+        "state": str(state) if state is not None else None,
+        "regions": canon_regions,
+    }
+    raw = json.dumps(payload, separators=(",", ":"), sort_keys=True, ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
 
 
 def _paeth(a, b, c):
@@ -73,12 +104,10 @@ def write_png_rgba(path, width, height, rgba_pixels):
         f.write(PNG_SIG + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b""))
 
 
-def read_png_rgba(path):
-    """Decode non-interlaced 8-bit RGB (color_type=2) or RGBA (color_type=6) PNG via stdlib, preserving alpha."""
-    with open(path, "rb") as f:
-        data = f.read()
+def _read_png_rgba_bytes(data, label="<bytes>"):
+    """Decode non-interlaced 8-bit RGB (color_type=2) or RGBA (color_type=6) PNG bytes via stdlib."""
     if not data.startswith(PNG_SIG):
-        raise ValueError(f"{path}: not a PNG file (install Pillow for JPEG/WebP)")
+        raise ValueError(f"{label}: not a PNG file (install Pillow for JPEG/WebP)")
     pos = 8
     width = height = bit_depth = color_type = interlace = 0
     idat_parts = []
@@ -147,6 +176,13 @@ def read_png_rgba(path):
     return width, height, pixels, has_transparency
 
 
+def read_png_rgba(path):
+    """Decode non-interlaced 8-bit RGB (color_type=2) or RGBA (color_type=6) PNG via stdlib, preserving alpha."""
+    with open(path, "rb") as f:
+        data = f.read()
+    return _read_png_rgba_bytes(data, label=path)
+
+
 def read_png_rgb(path):
     """Decode non-interlaced 8-bit RGB/RGBA PNG via stdlib (returns opaque RGB; alpha composited on black)."""
     w, h, rgba, has_t = read_png_rgba(path)
@@ -200,19 +236,18 @@ def _rgba_has_transparency(rgba_buf):
     return False
 
 
-def _load_native_rgba(path):
-    """Return (width, height, flat RGBA bytes length w*h*4, has_transparency)."""
+def _load_native_rgba_bytes(data, label="<bytes>"):
+    """Decode immutable image bytes -> (width, height, flat RGBA bytes length w*h*4, has_transparency)."""
     try:
         from PIL import Image  # optional enhancement
-        with Image.open(path) as src:
+        with Image.open(io.BytesIO(data)) as src:
             im = src.convert("RGBA")
             w, h = im.size
             raw = im.tobytes()
-            # Always scan converted RGBA alpha bytes so RGB/L PNGs carrying a tRNS chunk trigger dual-backdrop parity too!
             has_t = _rgba_has_transparency(raw)
             return w, h, raw, has_t
     except ImportError:
-        w, h, px, has_t = read_png_rgba(path)
+        w, h, px, has_t = _read_png_rgba_bytes(data, label=label)
         buf = bytearray(w * h * 4)
         idx = 0
         for r, g, b, a in px:
@@ -222,6 +257,13 @@ def _load_native_rgba(path):
             buf[idx + 3] = a
             idx += 4
         return w, h, bytes(buf), has_t
+
+
+def _load_native_rgba(path):
+    """Return (width, height, flat RGBA bytes length w*h*4, has_transparency)."""
+    with open(path, "rb") as fp:
+        data = fp.read()
+    return _load_native_rgba_bytes(data, label=path)
 
 
 def _load_native_bytes(path, bg_val=0):
@@ -394,18 +436,18 @@ def _crop_block(pixels, width, x0, y0, x1, y1):
     return out
 
 
-def _load_resized_rgb(path, eval_w, eval_h, bg_val=0):
+def _load_resized_rgb_bytes(data, eval_w, eval_h, bg_val=0, label="<bytes>"):
     try:
         from PIL import Image  # optional enhancement
         resample = getattr(Image, "Resampling", Image).BILINEAR
-        with Image.open(path) as src:
+        with Image.open(io.BytesIO(data)) as src:
             rgba = src.convert("RGBA")
             bg = Image.new("RGBA", rgba.size, (bg_val, bg_val, bg_val, 255))
             comp = Image.alpha_composite(bg, rgba).convert("RGB").resize((eval_w, eval_h), resample)
             raw = comp.tobytes()
             return [(raw[i], raw[i + 1], raw[i + 2]) for i in range(0, len(raw), 3)]
     except ImportError:
-        w, h, px, has_t = read_png_rgba(path)
+        w, h, px, has_t = _read_png_rgba_bytes(data, label=label)
         if not has_t:
             rgb = [(r, g, b) for r, g, b, _ in px]
         else:
@@ -418,6 +460,12 @@ def _load_resized_rgb(path, eval_w, eval_h, bg_val=0):
                 for r, g, b, a in px
             ]
         return _resize_nearest(w, h, rgb, eval_w, eval_h)
+
+
+def _load_resized_rgb(path, eval_w, eval_h, bg_val=0):
+    with open(path, "rb") as fp:
+        data = fp.read()
+    return _load_resized_rgb_bytes(data, eval_w, eval_h, bg_val=bg_val, label=path)
 
 
 def _crop_bytes_as_pixels(buf, width, x0, y0, x1, y1):
@@ -442,29 +490,35 @@ def _parse_locked_regions(locked_regions, rw, rh, state=None):
     expected_state = None
     raw_list = None
     if isinstance(locked_regions, list):
+        errors.append("locked_spec_missing_envelope")
         raw_list = locked_regions
     elif isinstance(locked_regions, dict):
         vp = locked_regions.get("viewport")
-        if vp is not None:
-            if isinstance(vp, (list, tuple)) and len(vp) == 2 and all(type(v) is int and v > 0 for v in vp):
-                expected_viewport = [vp[0], vp[1]]
-                if (rw, rh) != (vp[0], vp[1]):
-                    errors.append(f"viewport_mismatch: expected {vp[0]}x{vp[1]}, got {rw}x{rh}")
-            else:
-                errors.append(f"invalid_locked_viewport:{vp!r}")
+        if vp is None:
+            errors.append("locked_spec_missing_viewport")
+        elif isinstance(vp, (list, tuple)) and len(vp) == 2 and all(type(v) is int and v > 0 for v in vp):
+            expected_viewport = [vp[0], vp[1]]
+            if (rw, rh) != (vp[0], vp[1]):
+                errors.append(f"viewport_mismatch: expected {vp[0]}x{vp[1]}, got {rw}x{rh}")
+        else:
+            errors.append(f"invalid_locked_viewport:{vp!r}")
         if "states" in locked_regions and isinstance(locked_regions["states"], dict):
-            req_state = state or locked_regions.get("state")
-            if not req_state or req_state not in locked_regions["states"]:
+            req_state = state if state is not None else locked_regions.get("state")
+            if not isinstance(req_state, str) or not req_state.strip() or req_state not in locked_regions["states"]:
                 errors.append(f"state_mismatch: requested={req_state!r}, available={sorted(locked_regions['states'].keys())}")
                 raw_list = []
             else:
-                expected_state = str(req_state)
+                expected_state = req_state.strip()
                 raw_list = locked_regions["states"][req_state]
         else:
             spec_state = locked_regions.get("state")
-            if spec_state is not None:
-                expected_state = str(spec_state)
-                if state is not None and str(state) != expected_state:
+            if spec_state is None:
+                errors.append("locked_spec_missing_state")
+            elif not isinstance(spec_state, str) or not spec_state.strip():
+                errors.append(f"invalid_locked_state:{spec_state!r}")
+            else:
+                expected_state = spec_state.strip()
+                if state is not None and (not isinstance(state, str) or state.strip() != expected_state):
                     errors.append(f"state_mismatch: expected {expected_state!r}, got {state!r}")
             raw_list = locked_regions.get("regions")
     else:
@@ -497,12 +551,14 @@ def _parse_locked_regions(locked_regions, rw, rh, state=None):
     return parsed, errors, expected_viewport, expected_state
 
 
-def _evaluate_backdrop(ref_path, cur_path, rw, rh, ref_rgba, cw, ch, cur_rgba, bg_val,
+def _evaluate_backdrop(ref_bytes, cur_bytes, ref_label, cur_label, rw, rh, ref_rgba, cw, ch, cur_rgba, bg_val,
                        eval_w, eval_h, min_overall, min_block,
                        patch_radius, patch_channel_tol, patch_size, patch_fail_threshold,
-                       critical_regions, locked_regions=None, state=None):
-    ref_px = _load_resized_rgb(ref_path, eval_w, eval_h, bg_val=bg_val)
-    cur_px = _load_resized_rgb(cur_path, eval_w, eval_h, bg_val=bg_val)
+                       critical_regions, locked_regions=None, state=None,
+                       expected_lock_sha256=None, expected_ref_sha256=None, ref_sha256="",
+                       locked_regions_supplied=False):
+    ref_px = _load_resized_rgb_bytes(ref_bytes, eval_w, eval_h, bg_val=bg_val, label=ref_label)
+    cur_px = _load_resized_rgb_bytes(cur_bytes, eval_w, eval_h, bg_val=bg_val, label=cur_label)
     overall = region_metrics(ref_px, cur_px)
     bw, bh = eval_w // 3, eval_h // 3
     grid = []
@@ -523,8 +579,7 @@ def _evaluate_backdrop(ref_path, cur_path, rw, rh, ref_rgba, cw, ch, cur_rgba, b
         if (rw, rh) == (cw, ch):
             lp_cur_buf = _composite_rgba_bytes(cur_rgba, bg_val)
         else:
-            # Evaluate mismatched-dimension candidate at reference native resolution so a 1px width/height change NEVER downsamples away 12x12 defects!
-            lp_cur_buf = _pixels_to_bytes(_load_resized_rgb(cur_path, rw, rh, bg_val=bg_val))
+            lp_cur_buf = _pixels_to_bytes(_load_resized_rgb_bytes(cur_bytes, rw, rh, bg_val=bg_val, label=cur_label))
     else:
         lp_w, lp_h = eval_w, eval_h
         lp_ref_buf = _pixels_to_bytes(ref_px)
@@ -547,19 +602,50 @@ def _evaluate_backdrop(ref_path, cur_path, rw, rh, ref_rgba, cw, ch, cur_rgba, b
     locked_meta = None
 
     effective_regions = critical_regions
-    if locked_regions is not None:
-        coverage_mode = "locked"
+    if locked_regions is not None or locked_regions_supplied:
         locked_list, locked_errors, exp_vp, exp_state = _parse_locked_regions(locked_regions, lp_w, lp_h, state=state)
+        locked_spec_sha = (
+            canonical_locked_spec_sha256(exp_vp, exp_state, locked_list)
+            if (locked_list and exp_vp is not None and exp_state is not None)
+            else ""
+        )
+        if expected_lock_sha256 is not None:
+            want_sha = str(expected_lock_sha256).strip().lower()
+            if not want_sha or len(want_sha) != 64 or any(ch not in "0123456789abcdef" for ch in want_sha):
+                locked_errors.append(f"invalid_expected_lock_sha256:{expected_lock_sha256!r}")
+            elif locked_spec_sha != want_sha:
+                locked_errors.append(f"lock_sha256_mismatch: expected={want_sha}, got={locked_spec_sha or 'NONE'}")
+        if expected_ref_sha256 is not None:
+            want_ref = str(expected_ref_sha256).strip().lower()
+            if not want_ref or len(want_ref) != 64 or any(ch not in "0123456789abcdef" for ch in want_ref):
+                locked_errors.append(f"invalid_expected_ref_sha256:{expected_ref_sha256!r}")
+            elif (ref_sha256 or "").lower() != want_ref:
+                locked_errors.append(f"ref_sha256_mismatch: expected={want_ref}, got={ref_sha256 or 'NONE'}")
+        lock_anchor_ok = bool(expected_lock_sha256 is not None and not locked_errors)
+        ref_anchor_ok = bool(expected_ref_sha256 is not None and not locked_errors)
+        dual_anchor_ok = lock_anchor_ok and ref_anchor_ok
+        if locked_errors:
+            coverage_mode = "invalid_locked"
+        elif dual_anchor_ok:
+            coverage_mode = "locked"
+        else:
+            coverage_mode = "locked_unanchored"
         locked_meta = {
             "viewport": exp_vp,
             "state": exp_state,
             "required_ids": [r["id"] for r in locked_list],
+            "locked_spec_sha256": locked_spec_sha,
+            "ref_sha256": ref_sha256,
+            "expected_lock_sha256": str(expected_lock_sha256).strip().lower() if expected_lock_sha256 is not None else None,
+            "expected_ref_sha256": str(expected_ref_sha256).strip().lower() if expected_ref_sha256 is not None else None,
+            "lock_anchor_verified": lock_anchor_ok,
+            "ref_anchor_verified": ref_anchor_ok,
+            "anchor_verified": dual_anchor_ok,
             "spec_errors": list(locked_errors),
         }
         if critical_regions is None:
             effective_regions = locked_list
         else:
-            # Validate caller-supplied critical_regions strictly against the reviewer-frozen locked set
             if not isinstance(critical_regions, list) or len(critical_regions) == 0:
                 empty_regions_error = True
                 missing_ids = [r["id"] for r in locked_list]
@@ -585,11 +671,34 @@ def _evaluate_backdrop(ref_path, cur_path, rw, rh, ref_rgba, cw, ch, cur_rgba, b
                     if req_id not in seen_caller:
                         missing_ids.append(req_id)
                 effective_regions = critical_regions
-    elif critical_regions is not None:
-        coverage_mode = "caller_regions"
-        if not isinstance(critical_regions, list) or len(critical_regions) == 0:
-            empty_regions_error = True
-            effective_regions = []
+    else:
+        if expected_lock_sha256 is not None:
+            locked_errors.append("missing_locked_regions_for_expected_sha")
+        if expected_ref_sha256 is not None:
+            want_ref = str(expected_ref_sha256).strip().lower()
+            if not want_ref or len(want_ref) != 64 or any(ch not in "0123456789abcdef" for ch in want_ref):
+                locked_errors.append(f"invalid_expected_ref_sha256:{expected_ref_sha256!r}")
+            elif (ref_sha256 or "").lower() != want_ref:
+                locked_errors.append(f"ref_sha256_mismatch: expected={want_ref}, got={ref_sha256 or 'NONE'}")
+        if locked_errors:
+            coverage_mode = "invalid_locked"
+            locked_meta = {
+                "viewport": None,
+                "state": state,
+                "required_ids": [],
+                "locked_spec_sha256": "",
+                "ref_sha256": ref_sha256,
+                "expected_lock_sha256": str(expected_lock_sha256).strip().lower() if expected_lock_sha256 is not None else None,
+                "expected_ref_sha256": str(expected_ref_sha256).strip().lower() if expected_ref_sha256 is not None else None,
+                "anchor_verified": False,
+                "spec_errors": list(locked_errors),
+            }
+        if critical_regions is not None:
+            if not locked_errors:
+                coverage_mode = "caller_regions"
+            if not isinstance(critical_regions, list) or len(critical_regions) == 0:
+                empty_regions_error = True
+                effective_regions = []
 
     if effective_regions:
         seen_eval_ids = set()
@@ -666,23 +775,35 @@ def _evaluate_backdrop(ref_path, cur_path, rw, rh, ref_rgba, cw, ch, cur_rgba, b
 def compare_images(ref_path, cur_path, side_by_side_out="", json_out="",
                    eval_w=360, eval_h=204, min_overall=0.75, min_block=0.60,
                    patch_radius=2, patch_channel_tol=48, patch_size=12, patch_fail_threshold=72,
-                   critical_regions=None, locked_regions=None, state=None):
-    rw, rh, ref_rgba, ref_has_alpha = _load_native_rgba(ref_path)
-    cw, ch, cur_rgba, cur_has_alpha = _load_native_rgba(cur_path)
+                   critical_regions=None, locked_regions=None, state=None,
+                   expected_lock_sha256=None, expected_ref_sha256=None,
+                   locked_regions_supplied=False):
+    # Single immutable read per image eliminates TOCTOU between ref_sha256 and pixel decode!
+    with open(ref_path, "rb") as fp:
+        ref_bytes = fp.read()
+    with open(cur_path, "rb") as fp:
+        cur_bytes = fp.read()
+    ref_sha = hashlib.sha256(ref_bytes).hexdigest()
+    rw, rh, ref_rgba, ref_has_alpha = _load_native_rgba_bytes(ref_bytes, label=ref_path)
+    cw, ch, cur_rgba, cur_has_alpha = _load_native_rgba_bytes(cur_bytes, label=cur_path)
     has_transparency = ref_has_alpha or cur_has_alpha
 
     dark = _evaluate_backdrop(
-        ref_path, cur_path, rw, rh, ref_rgba, cw, ch, cur_rgba, 0,
+        ref_bytes, cur_bytes, ref_path, cur_path, rw, rh, ref_rgba, cw, ch, cur_rgba, 0,
         eval_w, eval_h, min_overall, min_block,
         patch_radius, patch_channel_tol, patch_size, patch_fail_threshold,
         critical_regions, locked_regions=locked_regions, state=state,
+        expected_lock_sha256=expected_lock_sha256, expected_ref_sha256=expected_ref_sha256,
+        ref_sha256=ref_sha, locked_regions_supplied=locked_regions_supplied,
     )
     if has_transparency:
         light = _evaluate_backdrop(
-            ref_path, cur_path, rw, rh, ref_rgba, cw, ch, cur_rgba, 255,
+            ref_bytes, cur_bytes, ref_path, cur_path, rw, rh, ref_rgba, cw, ch, cur_rgba, 255,
             eval_w, eval_h, min_overall, min_block,
             patch_radius, patch_channel_tol, patch_size, patch_fail_threshold,
             critical_regions, locked_regions=locked_regions, state=state,
+            expected_lock_sha256=expected_lock_sha256, expected_ref_sha256=expected_ref_sha256,
+            ref_sha256=ref_sha, locked_regions_supplied=locked_regions_supplied,
         )
         # Pick the failing / stricter backdrop as the primary reported view so alpha regressions never hide!
         primary = light if (dark["passed"] and not light["passed"]) else (
@@ -718,6 +839,7 @@ def compare_images(ref_path, cur_path, side_by_side_out="", json_out="",
         "passed": passed,
         "partial_coverage": partial_coverage,
         "coverage_mode": primary["coverage_mode"],
+        "ref_sha256": ref_sha,
         "alpha_evaluated": has_transparency,
         "thresholds": {
             "min_overall_pearson": min_overall,

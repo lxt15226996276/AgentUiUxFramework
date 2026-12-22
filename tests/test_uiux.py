@@ -304,9 +304,74 @@ class VisualParityTests(unittest.TestCase):
             out = json.loads(buf.getvalue())
             self.assertTrue(out["passed"])
             self.assertFalse(out["partial_coverage"])
-            self.assertEqual(out["coverage_mode"], "locked")
+            self.assertEqual(out["coverage_mode"], "locked_unanchored")
             self.assertTrue(out["alpha_backdrops"]["dark"]["passed"])
             self.assertTrue(out["alpha_backdrops"]["light"]["passed"])
+
+            # 5) Wave A: ONLY dual-anchored (--expect-lock-sha256 + --expect-ref-sha256) earns coverage_mode='locked' & anchor_verified=True
+            want_lock_sha = out["critical_regions"]["locked"]["locked_spec_sha256"]
+            want_ref_sha = out["ref_sha256"]
+            self.assertEqual(len(want_lock_sha), 64)
+            self.assertEqual(len(want_ref_sha), 64)
+            self.assertEqual(out["critical_regions"]["locked"]["ref_sha256"], want_ref_sha)
+            self.assertFalse(out["critical_regions"]["locked"]["anchor_verified"])
+
+            buf_ok = io.StringIO()
+            with redirect_stdout(buf_ok):
+                rc_ok = cli.main([
+                    "parity", "--ref", ref_p, "--cur", ref_p,
+                    "--locked-regions", lk_path, "--state", "lobby",
+                    "--expect-lock-sha256", want_lock_sha, "--expect-ref-sha256", want_ref_sha,
+                ])
+            self.assertEqual(rc_ok, 0, buf_ok.getvalue())
+            out_ok = json.loads(buf_ok.getvalue())
+            self.assertEqual(out_ok["coverage_mode"], "locked")
+            self.assertTrue(out_ok["critical_regions"]["locked"]["anchor_verified"])
+            self.assertTrue(out_ok["critical_regions"]["locked"]["lock_anchor_verified"])
+            self.assertTrue(out_ok["critical_regions"]["locked"]["ref_anchor_verified"])
+
+            # Single-anchor (lock SHA only, no ref SHA) must NOT claim coverage_mode='locked' or anchor_verified=True
+            buf_single = io.StringIO()
+            with redirect_stdout(buf_single):
+                rc_single = cli.main([
+                    "parity", "--ref", ref_p, "--cur", ref_p,
+                    "--locked-regions", lk_path, "--state", "lobby",
+                    "--expect-lock-sha256", want_lock_sha,
+                ])
+            self.assertEqual(rc_single, 0, buf_single.getvalue())
+            out_single = json.loads(buf_single.getvalue())
+            self.assertEqual(out_single["coverage_mode"], "locked_unanchored")
+            self.assertFalse(out_single["critical_regions"]["locked"]["anchor_verified"])
+            self.assertTrue(out_single["critical_regions"]["locked"]["lock_anchor_verified"])
+            self.assertFalse(out_single["critical_regions"]["locked"]["ref_anchor_verified"])
+
+            reg_b_left12 = {"id": "B", "name": "B", "x": 186, "y": 98, "w": 9, "h": 9}
+            tampered_cases = [
+                ("bare_list_A", cur_p, [reg_a], None, None),
+                ("null_lock_json", ref_p, None, None, None),
+                ("list_state_lock", ref_p, {"viewport": [w, h], "state": [], "regions": [reg_a, reg_b]}, None, None),
+                ("narrowed_A_with_sha", cur_p, {"viewport": [w, h], "state": "lobby", "regions": [reg_a]}, want_lock_sha, None),
+                ("shifted_B_12px_with_sha", cur_p, {"viewport": [w, h], "state": "lobby", "regions": [reg_a, reg_b_left12]}, want_lock_sha, None),
+                ("identical_wrong_lock_sha", ref_p, locked, "1" * 64, want_ref_sha),
+                ("identical_wrong_ref_sha", ref_p, locked, want_lock_sha, "0" * 64),
+            ]
+            for lbl, c_img, payload, e_lock, e_ref in tampered_cases:
+                t_path = os.path.join(tmp, f"lk_{lbl}.json")
+                with open(t_path, "w", encoding="utf-8") as fp:
+                    json.dump(payload, fp)
+                argv = ["parity", "--ref", ref_p, "--cur", c_img, "--locked-regions", t_path, "--state", "lobby"]
+                if e_lock is not None:
+                    argv += ["--expect-lock-sha256", e_lock]
+                if e_ref is not None:
+                    argv += ["--expect-ref-sha256", e_ref]
+                buf_t = io.StringIO()
+                with redirect_stdout(buf_t):
+                    rc_t = cli.main(argv)
+                self.assertEqual(rc_t, 1, f"Case {lbl} should exit 1, got {rc_t}: {buf_t.getvalue()}")
+                rep_t = json.loads(buf_t.getvalue())
+                self.assertFalse(rep_t["passed"], lbl)
+                self.assertTrue(rep_t["partial_coverage"], lbl)
+                self.assertEqual(rep_t["coverage_mode"], "invalid_locked", lbl)
 
     def test_2560x1440_12x12_red_marker_deletion_caught_natively(self):
         with tempfile.TemporaryDirectory() as tmp:
