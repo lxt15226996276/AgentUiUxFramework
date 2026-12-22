@@ -2,6 +2,17 @@
 
 All notable changes to `AgentUiUxFramework` will be documented in this file.
 
+## [0.2.5] - 2026-12-22
+
+### Security & Verification Hardening
+- **审方独立双锚校验与不可变字节读取（`uiux/visual_parity.py`、`uiux/cli.py`）**：每张对比图仅单次读入不可变字节（`ref_bytes`/`cur_bytes`）消除 `ref_sha256` 哈希与 PNG 解码之间的 TOCTOU 窗口；CLI 新增 `--expect-lock-sha256` 与 `--expect-ref-sha256` 审方独立锚点参数，并将规范化 `locked_spec_sha256` / `ref_sha256` 写入 `locked_meta`。
+- **严格锁信封与三档诚实覆盖态**：拒绝缺 `viewport`/`state` 的裸列表、JSON `null` 或非字符串 `state` 伪标 `locked`；仅当双锚均通过核验时报告 `coverage_mode = "locked"`（`anchor_verified = true`），否则如实降为 `locked_unanchored` 或 `invalid_locked`（`passed = false` / `exit = 1`）。`uux selftest` 扩充至 59 项。
+
+## [0.2.4] - 2026-12-22
+
+### Added
+- **审方冻结关键区锁（`--locked-regions`）**：支持按 `viewport × state × unique_id × bbox` 冻结 UI 验收关键区清单，拦截删除小元素后传重复区域、空列表或移位框伪造通过的绕过路径。
+
 ## [0.2.3] - 2026-12-21
 
 ### Fixed
