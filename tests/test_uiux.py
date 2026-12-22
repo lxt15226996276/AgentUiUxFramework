@@ -600,6 +600,62 @@ class SubprocessAndAdapterContractTests(unittest.TestCase):
         r_st = subprocess.run([sys.executable, "-B", uux, "selftest"], capture_output=True, text=True)
         self.assertEqual(r_st.returncode, 0, r_st.stdout + r_st.stderr)
 
+    def test_parity_compact_stdout_preserves_full_json_out_and_exit_codes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w, h = 120, 90
+            ref_px = [(20 + (x * 2) % 200, 30 + (y * 2) % 180, 90) for y in range(h) for x in range(w)]
+            bad_px = list(ref_px)
+            for y in range(20, 60):
+                for x in range(20, 60):
+                    bad_px[y * w + x] = (240, 20, 20)
+            ref_p = os.path.join(tmp, "ref.png")
+            bad_p = os.path.join(tmp, "bad.png")
+            out_ok = os.path.join(tmp, "ok.json")
+            out_bad = os.path.join(tmp, "bad.json")
+            visual_parity.write_png_rgb(ref_p, w, h, ref_px)
+            visual_parity.write_png_rgb(bad_p, w, h, bad_px)
+
+            buf_ok = io.StringIO()
+            with redirect_stdout(buf_ok):
+                rc_ok = cli.main(["parity", "--ref", ref_p, "--cur", ref_p, "--out-json", out_ok, "--compact"])
+            self.assertEqual(rc_ok, 0)
+            with open(out_ok, encoding="utf-8") as fp_ok:
+                out_ok_txt = fp_ok.read()
+            compact_ok_txt = buf_ok.getvalue()
+            self.assertLess(len(compact_ok_txt), 450)
+            self.assertLess(len(compact_ok_txt) * 3, len(out_ok_txt))
+            c_ok = json.loads(compact_ok_txt)
+            self.assertTrue(c_ok["passed"])
+            self.assertEqual(c_ok["overall_pearson"], 1.0)
+            self.assertEqual(len(c_ok["ref_sha256"]), 12)
+
+            buf_bad = io.StringIO()
+            with redirect_stdout(buf_bad):
+                rc_bad = cli.main(["parity", "--ref", ref_p, "--cur", bad_p, "--out-json", out_bad, "--compact"])
+            self.assertEqual(rc_bad, 1)
+            c_bad = json.loads(buf_bad.getvalue())
+            self.assertFalse(c_bad["passed"])
+            self.assertGreater(c_bad["max_patch_mismatch"], 0)
+
+            # P2-02: locked_spec_sha256 and critical_passed MUST be populated accurately in --compact
+            lk_p = os.path.join(tmp, "lock.json")
+            with open(lk_p, "w", encoding="utf-8") as lkf:
+                json.dump({"viewport": [w, h], "state": "home", "regions": [{"id": "btn", "x": 15, "y": 15, "w": 50, "h": 50}]}, lkf)
+            buf_lk = io.StringIO()
+            with redirect_stdout(buf_lk):
+                rc_lk = cli.main(["parity", "--ref", ref_p, "--cur", ref_p, "--locked-regions", lk_p, "--state", "home", "--compact"])
+            self.assertEqual(rc_lk, 0)
+            c_lk = json.loads(buf_lk.getvalue())
+            self.assertEqual(len(c_lk["lock_sha256"]), 12)
+            self.assertTrue(c_lk["critical_passed"])
+            buf_lk_bad = io.StringIO()
+            with redirect_stdout(buf_lk_bad):
+                rc_lk_bad = cli.main(["parity", "--ref", ref_p, "--cur", bad_p, "--locked-regions", lk_p, "--state", "home", "--compact"])
+            self.assertEqual(rc_lk_bad, 1)
+            c_lk_bad = json.loads(buf_lk_bad.getvalue())
+            self.assertEqual(len(c_lk_bad["lock_sha256"]), 12)
+            self.assertFalse(c_lk_bad["critical_passed"])
+
     def test_unity_ugui_gate_uses_reference_canvas_instantiation(self):
         # W15 / NEW-09: Verify Unity gate instantiates prefabs in 1920x1080 Canvas with finally cleanup
         cs = (REPO_ROOT / "adapters" / "unity-ugui" / "UiAcceptanceGates.cs").read_text(encoding="utf-8")

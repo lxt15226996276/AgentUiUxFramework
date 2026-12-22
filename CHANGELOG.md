@@ -2,6 +2,11 @@
 
 All notable changes to `AgentUiUxFramework` will be documented in this file.
 
+## [0.2.6] - 2026-12-22
+
+### Added
+- **紧凑验收摘要输出（`uiux/cli.py`、`tests/test_uiux.py`）**：`uux parity` 新增 `--compact` 开关，终端仅输出包含真实 `locked_spec_sha256`、`critical_passed`、`coverage_mode` 与像素关键指标的精简摘要（配合 `--out-json` 落盘完整证据），并补充正反例回归测试（`selftest` 59/59、`unittest` 20/20）。
+
 ## [0.2.5] - 2026-12-22
 
 ### Security & Verification Hardening

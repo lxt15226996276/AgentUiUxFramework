@@ -36,6 +36,7 @@ def main(argv=None):
     pa.add_argument("--state", default=None, help="UI state name verified against --locked-regions")
     pa.add_argument("--expect-lock-sha256", default=None, help="independent reviewer-frozen 64-hex SHA-256 of canonical locked regions spec")
     pa.add_argument("--expect-ref-sha256", default=None, help="independent reviewer-frozen 64-hex SHA-256 of reference PNG")
+    pa.add_argument("--compact", action="store_true", help="emit a compact <=10-line JSON summary to stdout (full JSON still written to --out-json)")
 
     pr = sub.add_parser("resolve-profile", help="verify project ui-profile.md against fingerprint and acceptance SHA-256")
     pr.add_argument("--profile", required=True)
@@ -88,7 +89,43 @@ def main(argv=None):
             expected_ref_sha256=a.expect_ref_sha256,
             locked_regions_supplied=lr_supplied,
         )
-        print(json.dumps(rep, ensure_ascii=False, indent=2))
+        if a.compact:
+            ov = rep.get("overall") or {}
+            wb = rep.get("worst_block") or {}
+            lp = rep.get("local_patch") or {}
+            cr_info = rep.get("critical_regions") or {}
+            lk_info = cr_info.get("locked") if isinstance(cr_info, dict) else None
+            has_cr = bool(
+                isinstance(cr_info, dict) and (
+                    cr_info.get("checked") or cr_info.get("failed") or cr_info.get("skipped")
+                    or cr_info.get("missing_region_ids") or cr_info.get("duplicate_region_ids")
+                    or cr_info.get("bbox_mismatches") or cr_info.get("empty_critical_regions")
+                    or lk_info is not None
+                )
+            )
+            cr_passed = None
+            if has_cr:
+                cr_passed = not bool(
+                    cr_info.get("failed") or cr_info.get("skipped")
+                    or cr_info.get("duplicate_region_ids") or cr_info.get("missing_region_ids")
+                    or cr_info.get("bbox_mismatches") or cr_info.get("empty_critical_regions")
+                    or (isinstance(lk_info, dict) and lk_info.get("spec_errors"))
+                )
+            compact_rep = {
+                "passed": bool(rep.get("passed")),
+                "coverage_mode": rep.get("coverage_mode"),
+                "overall_pearson": ov.get("pearson") if isinstance(ov, dict) else None,
+                "worst_block_pearson": wb.get("pearson") if isinstance(wb, dict) else None,
+                "max_patch_mismatch": lp.get("max_12x12_mismatch") if isinstance(lp, dict) else None,
+                "critical_passed": cr_passed,
+                "ref_sha256": str(rep.get("ref_sha256") or "")[:12],
+                "lock_sha256": str((lk_info or {}).get("locked_spec_sha256") or "")[:12] if isinstance(lk_info, dict) else "",
+                "out_json": a.out_json or None,
+                "out_img": a.out_img or None,
+            }
+            print(json.dumps(compact_rep, ensure_ascii=False))
+        else:
+            print(json.dumps(rep, ensure_ascii=False, indent=2))
         return 0 if rep["passed"] else 1
     if a.cmd == "resolve-profile":
         try:
