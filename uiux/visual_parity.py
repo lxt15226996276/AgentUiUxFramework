@@ -431,10 +431,76 @@ def _crop_bytes_as_pixels(buf, width, x0, y0, x1, y1):
     return out
 
 
+def _region_id(spec, idx):
+    return str(spec.get("id") or spec.get("name") or f"region_{idx}").strip()
+
+
+def _parse_locked_regions(locked_regions, rw, rh, state=None):
+    """Validate reviewer-frozen locked region specification (viewport x state x unique_id x bbox)."""
+    errors = []
+    expected_viewport = None
+    expected_state = None
+    raw_list = None
+    if isinstance(locked_regions, list):
+        raw_list = locked_regions
+    elif isinstance(locked_regions, dict):
+        vp = locked_regions.get("viewport")
+        if vp is not None:
+            if isinstance(vp, (list, tuple)) and len(vp) == 2 and all(type(v) is int and v > 0 for v in vp):
+                expected_viewport = [vp[0], vp[1]]
+                if (rw, rh) != (vp[0], vp[1]):
+                    errors.append(f"viewport_mismatch: expected {vp[0]}x{vp[1]}, got {rw}x{rh}")
+            else:
+                errors.append(f"invalid_locked_viewport:{vp!r}")
+        if "states" in locked_regions and isinstance(locked_regions["states"], dict):
+            req_state = state or locked_regions.get("state")
+            if not req_state or req_state not in locked_regions["states"]:
+                errors.append(f"state_mismatch: requested={req_state!r}, available={sorted(locked_regions['states'].keys())}")
+                raw_list = []
+            else:
+                expected_state = str(req_state)
+                raw_list = locked_regions["states"][req_state]
+        else:
+            spec_state = locked_regions.get("state")
+            if spec_state is not None:
+                expected_state = str(spec_state)
+                if state is not None and str(state) != expected_state:
+                    errors.append(f"state_mismatch: expected {expected_state!r}, got {state!r}")
+            raw_list = locked_regions.get("regions")
+    else:
+        errors.append("invalid_locked_regions_type")
+        raw_list = []
+
+    if not isinstance(raw_list, list) or len(raw_list) == 0:
+        errors.append("empty_locked_regions")
+        return [], errors, expected_viewport, expected_state
+
+    parsed = []
+    seen = set()
+    for idx, item in enumerate(raw_list):
+        if not isinstance(item, dict):
+            errors.append(f"locked_region_not_dict[{idx}]")
+            continue
+        rid = str(item.get("id") or item.get("name") or "").strip()
+        if not rid:
+            errors.append(f"locked_region_missing_id[{idx}]")
+            continue
+        if rid in seen:
+            errors.append(f"locked_duplicate_id:{rid}")
+            continue
+        seen.add(rid)
+        vals = [item.get("x"), item.get("y"), item.get("w"), item.get("h")]
+        if not all(type(v) is int for v in vals) or vals[2] <= 0 or vals[3] <= 0 or vals[0] < 0 or vals[1] < 0 or vals[0] + vals[2] > rw or vals[1] + vals[3] > rh:
+            errors.append(f"locked_region_invalid_bbox:{rid}:{vals!r}")
+            continue
+        parsed.append({"id": rid, "name": rid, "x": vals[0], "y": vals[1], "w": vals[2], "h": vals[3]})
+    return parsed, errors, expected_viewport, expected_state
+
+
 def _evaluate_backdrop(ref_path, cur_path, rw, rh, ref_rgba, cw, ch, cur_rgba, bg_val,
                        eval_w, eval_h, min_overall, min_block,
                        patch_radius, patch_channel_tol, patch_size, patch_fail_threshold,
-                       critical_regions):
+                       critical_regions, locked_regions=None, state=None):
     ref_px = _load_resized_rgb(ref_path, eval_w, eval_h, bg_val=bg_val)
     cur_px = _load_resized_rgb(cur_path, eval_w, eval_h, bg_val=bg_val)
     overall = region_metrics(ref_px, cur_px)
@@ -472,9 +538,72 @@ def _evaluate_backdrop(ref_path, cur_path, rw, rh, ref_rgba, cw, ch, cur_rgba, b
     cr_results = []
     cr_skipped = []
     cr_failed = []
-    if critical_regions:
-        for idx, spec in enumerate(critical_regions):
-            name = str(spec.get("name") or f"region_{idx}")
+    duplicate_ids = []
+    missing_ids = []
+    bbox_mismatches = []
+    locked_errors = []
+    empty_regions_error = False
+    coverage_mode = "exploratory"
+    locked_meta = None
+
+    effective_regions = critical_regions
+    if locked_regions is not None:
+        coverage_mode = "locked"
+        locked_list, locked_errors, exp_vp, exp_state = _parse_locked_regions(locked_regions, lp_w, lp_h, state=state)
+        locked_meta = {
+            "viewport": exp_vp,
+            "state": exp_state,
+            "required_ids": [r["id"] for r in locked_list],
+            "spec_errors": list(locked_errors),
+        }
+        if critical_regions is None:
+            effective_regions = locked_list
+        else:
+            # Validate caller-supplied critical_regions strictly against the reviewer-frozen locked set
+            if not isinstance(critical_regions, list) or len(critical_regions) == 0:
+                empty_regions_error = True
+                missing_ids = [r["id"] for r in locked_list]
+                effective_regions = []
+            else:
+                locked_by_id = {r["id"]: r for r in locked_list}
+                seen_caller = set()
+                for idx, spec in enumerate(critical_regions):
+                    if not isinstance(spec, dict):
+                        continue
+                    rid = _region_id(spec, idx)
+                    if rid in seen_caller:
+                        if rid not in duplicate_ids:
+                            duplicate_ids.append(rid)
+                    seen_caller.add(rid)
+                    if rid in locked_by_id:
+                        exp_r = locked_by_id[rid]
+                        got_box = [spec.get("x"), spec.get("y"), spec.get("w"), spec.get("h")]
+                        exp_box = [exp_r["x"], exp_r["y"], exp_r["w"], exp_r["h"]]
+                        if got_box != exp_box:
+                            bbox_mismatches.append({"id": rid, "expected": exp_box, "got": got_box})
+                for req_id in locked_by_id:
+                    if req_id not in seen_caller:
+                        missing_ids.append(req_id)
+                effective_regions = critical_regions
+    elif critical_regions is not None:
+        coverage_mode = "caller_regions"
+        if not isinstance(critical_regions, list) or len(critical_regions) == 0:
+            empty_regions_error = True
+            effective_regions = []
+
+    if effective_regions:
+        seen_eval_ids = set()
+        for idx, spec in enumerate(effective_regions):
+            if not isinstance(spec, dict):
+                cr_skipped.append({"name": f"region_{idx}", "reason": "non_dict_spec"})
+                continue
+            name = _region_id(spec, idx)
+            if name in seen_eval_ids:
+                if name not in duplicate_ids:
+                    duplicate_ids.append(name)
+                cr_skipped.append({"name": name, "reason": "duplicate_region_id"})
+                continue
+            seen_eval_ids.add(name)
             raw_vals = [spec.get("x"), spec.get("y"), spec.get("w"), spec.get("h")]
             if not all(type(v) is int for v in raw_vals):
                 cr_skipped.append({"name": name, "reason": f"non_int_bounds({raw_vals!r})"})
@@ -493,12 +622,14 @@ def _evaluate_backdrop(ref_path, cur_path, rw, rh, ref_rgba, cw, ch, cur_rgba, b
                 fail_threshold=min(patch_fail_threshold, max(1, (min(patch_size, rwidth, rheight) ** 2) // 2)),
             )
             c_ok = cm["pearson"] >= min_block and cp["passed"]
-            entry = {"name": name, "bounds": [rx, ry, rwidth, rheight], "passed": c_ok, **cm, "max_patch_mismatch": cp["max_12x12_mismatch"]}
+            entry = {"id": name, "name": name, "bounds": [rx, ry, rwidth, rheight], "passed": c_ok, **cm, "max_patch_mismatch": cp["max_12x12_mismatch"]}
             cr_results.append(entry)
             if not c_ok:
                 cr_failed.append(name)
 
-    partial_coverage = bool(cr_skipped)
+    partial_coverage = bool(
+        cr_skipped or duplicate_ids or missing_ids or bbox_mismatches or empty_regions_error or locked_errors
+    )
     passed = (
         overall["pearson"] >= min_overall
         and worst["pearson"] >= min_block
@@ -506,14 +637,27 @@ def _evaluate_backdrop(ref_path, cur_path, rw, rh, ref_rgba, cw, ch, cur_rgba, b
         and not partial_coverage
         and not cr_failed
     )
+    cr_payload = {
+        "coverage_mode": coverage_mode,
+        "checked": cr_results,
+        "skipped": cr_skipped,
+        "failed": cr_failed,
+        "duplicate_region_ids": duplicate_ids,
+        "missing_region_ids": missing_ids,
+        "bbox_mismatches": bbox_mismatches,
+        "empty_critical_regions": empty_regions_error,
+    }
+    if locked_meta is not None:
+        cr_payload["locked"] = locked_meta
     return {
         "passed": passed,
         "partial_coverage": partial_coverage,
+        "coverage_mode": coverage_mode,
         "overall": overall,
         "worst_block": worst,
         "local_patch": local_patch,
         "blocks_3x3": grid,
-        "critical_regions": {"checked": cr_results, "skipped": cr_skipped, "failed": cr_failed},
+        "critical_regions": cr_payload,
         "_ref_px": ref_px,
         "_cur_px": cur_px,
     }
@@ -522,7 +666,7 @@ def _evaluate_backdrop(ref_path, cur_path, rw, rh, ref_rgba, cw, ch, cur_rgba, b
 def compare_images(ref_path, cur_path, side_by_side_out="", json_out="",
                    eval_w=360, eval_h=204, min_overall=0.75, min_block=0.60,
                    patch_radius=2, patch_channel_tol=48, patch_size=12, patch_fail_threshold=72,
-                   critical_regions=None):
+                   critical_regions=None, locked_regions=None, state=None):
     rw, rh, ref_rgba, ref_has_alpha = _load_native_rgba(ref_path)
     cw, ch, cur_rgba, cur_has_alpha = _load_native_rgba(cur_path)
     has_transparency = ref_has_alpha or cur_has_alpha
@@ -530,13 +674,15 @@ def compare_images(ref_path, cur_path, side_by_side_out="", json_out="",
     dark = _evaluate_backdrop(
         ref_path, cur_path, rw, rh, ref_rgba, cw, ch, cur_rgba, 0,
         eval_w, eval_h, min_overall, min_block,
-        patch_radius, patch_channel_tol, patch_size, patch_fail_threshold, critical_regions,
+        patch_radius, patch_channel_tol, patch_size, patch_fail_threshold,
+        critical_regions, locked_regions=locked_regions, state=state,
     )
     if has_transparency:
         light = _evaluate_backdrop(
             ref_path, cur_path, rw, rh, ref_rgba, cw, ch, cur_rgba, 255,
             eval_w, eval_h, min_overall, min_block,
-            patch_radius, patch_channel_tol, patch_size, patch_fail_threshold, critical_regions,
+            patch_radius, patch_channel_tol, patch_size, patch_fail_threshold,
+            critical_regions, locked_regions=locked_regions, state=state,
         )
         # Pick the failing / stricter backdrop as the primary reported view so alpha regressions never hide!
         primary = light if (dark["passed"] and not light["passed"]) else (
@@ -571,6 +717,7 @@ def compare_images(ref_path, cur_path, side_by_side_out="", json_out="",
     report = {
         "passed": passed,
         "partial_coverage": partial_coverage,
+        "coverage_mode": primary["coverage_mode"],
         "alpha_evaluated": has_transparency,
         "thresholds": {
             "min_overall_pearson": min_overall,

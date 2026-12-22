@@ -230,6 +230,84 @@ class VisualParityTests(unittest.TestCase):
             self.assertTrue(bad_float["partial_coverage"])
             self.assertFalse(bad_float["passed"])
 
+    def test_w205_locked_critical_regions_blocks_dup_empty_missing_shifted_and_catches_5x5_rgba_badge(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            w, h = 360, 204
+            # Build 360x204 RGBA image with semi-transparent HUD chrome + a 5x5 red badge in region B
+            def write_rgba_png(path, rgba_px):
+                raw = bytearray()
+                for yy in range(h):
+                    raw.append(0)
+                    row = rgba_px[yy * w:(yy + 1) * w]
+                    for r, g, b, a in row:
+                        raw.extend((r, g, b, a))
+                def ch(tag, body):
+                    return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body) & 0xFFFFFFFF)
+                ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+                with open(path, "wb") as fp:
+                    fp.write(visual_parity.PNG_SIG + ch(b"IHDR", ihdr) + ch(b"IDAT", zlib.compress(bytes(raw), 6)) + ch(b"IEND", b""))
+
+            base_px = [((225, 225, 225, 200) if ((x // 12 + y // 12) % 2 == 0) else (185, 185, 185, 200)) for y in range(h) for x in range(w)]
+            ref_px = list(base_px)
+            for y in range(100, 105):
+                for x in range(200, 205):
+                    ref_px[y * w + x] = (235, 20, 20, 255)
+            ref_p = os.path.join(tmp, "rgba_ref.png")
+            cur_p = os.path.join(tmp, "rgba_cur.png")
+            write_rgba_png(ref_p, ref_px)
+            write_rgba_png(cur_p, base_px)
+
+            reg_a = {"id": "A", "name": "A", "x": 12, "y": 12, "w": 24, "h": 24}
+            reg_b = {"id": "B", "name": "B", "x": 198, "y": 98, "w": 9, "h": 9}
+            reg_b_shifted = {"id": "B", "name": "B", "x": 199, "y": 98, "w": 9, "h": 9}
+            locked = {"viewport": [w, h], "state": "lobby", "regions": [reg_a, reg_b]}
+
+            # 1) Even without locked_regions: [A, A] and [] MUST fail closed!
+            r_dup_un = visual_parity.compare_images(ref_p, cur_p, eval_w=w, eval_h=h, critical_regions=[reg_a, reg_a])
+            self.assertFalse(r_dup_un["passed"])
+            self.assertTrue(r_dup_un["partial_coverage"])
+            self.assertIn("A", r_dup_un["critical_regions"]["duplicate_region_ids"])
+
+            r_empty_un = visual_parity.compare_images(ref_p, cur_p, eval_w=w, eval_h=h, critical_regions=[])
+            self.assertFalse(r_empty_un["passed"])
+            self.assertTrue(r_empty_un["partial_coverage"])
+            self.assertTrue(r_empty_un["critical_regions"]["empty_critical_regions"])
+
+            # 2) With reviewer-frozen locked_regions: [A, A], [], [A], shifted bbox, wrong state, wrong viewport all FAIL
+            for lbl, cr_arg, st_arg, vp_override in [
+                ("dup_AA", [reg_a, reg_a], "lobby", None),
+                ("empty", [], "lobby", None),
+                ("missing_B", [reg_a], "lobby", None),
+                ("shifted_B", [reg_a, reg_b_shifted], "lobby", None),
+                ("wrong_state", [reg_a, reg_b], "battle", None),
+                ("wrong_viewport", [reg_a, reg_b], "lobby", [1920, 1080]),
+            ]:
+                lk = dict(locked, viewport=vp_override) if vp_override else locked
+                rep = visual_parity.compare_images(ref_p, cur_p, eval_w=w, eval_h=h, critical_regions=cr_arg, locked_regions=lk, state=st_arg)
+                self.assertFalse(rep["passed"], f"Case {lbl} should fail")
+                self.assertTrue(rep["partial_coverage"], f"Case {lbl} should set partial_coverage=True")
+
+            # 3) Locked [A, B] catches the deleted 5x5 red badge on RGBA dual backdrops
+            r_deleted = visual_parity.compare_images(ref_p, cur_p, eval_w=w, eval_h=h, locked_regions=locked, state="lobby")
+            self.assertFalse(r_deleted["passed"])
+            self.assertIn("B", r_deleted["critical_regions"]["failed"])
+            self.assertTrue(r_deleted["alpha_evaluated"])
+
+            # 4) Identical RGBA frame with locked [A, B] passes BOTH dark & light backdrops via CLI
+            lk_path = os.path.join(tmp, "locked.json")
+            with open(lk_path, "w", encoding="utf-8") as fp:
+                json.dump(locked, fp)
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                rc = cli.main(["parity", "--ref", ref_p, "--cur", ref_p, "--locked-regions", lk_path, "--state", "lobby"])
+            self.assertEqual(rc, 0, buf.getvalue())
+            out = json.loads(buf.getvalue())
+            self.assertTrue(out["passed"])
+            self.assertFalse(out["partial_coverage"])
+            self.assertEqual(out["coverage_mode"], "locked")
+            self.assertTrue(out["alpha_backdrops"]["dark"]["passed"])
+            self.assertTrue(out["alpha_backdrops"]["light"]["passed"])
+
     def test_2560x1440_12x12_red_marker_deletion_caught_natively(self):
         with tempfile.TemporaryDirectory() as tmp:
             w, h = 2560, 1440

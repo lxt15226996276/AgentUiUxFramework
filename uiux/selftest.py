@@ -127,6 +127,34 @@ def run_selftest(verbose=True):
             if mrep["passed"] or mrep["local_patch"]["max_12x12_mismatch"] < 144:
                 fails.append(f"12x12 red marker deletion on {label} checkerboard was NOT caught: {mrep['local_patch']}")
 
+        # 2c) W2-05: 5x5 red badge deletion MUST be caught under locked_regions, and [A,A] / [] MUST fail closed
+        bw, bh = 360, 204
+        base_b = [(230, 230, 230) if ((x // 12 + y // 12) % 2 == 0) else (190, 190, 190) for y in range(bh) for x in range(bw)]
+        ref_b = list(base_b)
+        for y in range(100, 105):
+            for x in range(200, 205):
+                ref_b[y * bw + x] = (230, 20, 20)
+        p_br = os.path.join(tmp, "badge_ref.png")
+        p_bc = os.path.join(tmp, "badge_cur.png")
+        visual_parity.write_png_rgb(p_br, bw, bh, ref_b)
+        visual_parity.write_png_rgb(p_bc, bw, bh, base_b)
+        reg_a = {"id": "A", "name": "A", "x": 10, "y": 10, "w": 20, "h": 20}
+        reg_b = {"id": "B", "name": "B", "x": 198, "y": 98, "w": 9, "h": 9}
+        locked_spec = {"viewport": [bw, bh], "state": "normal", "regions": [reg_a, reg_b]}
+        for lbl, cr_arg in (("dup_AA", [reg_a, reg_a]), ("empty", []), ("missing_B", [reg_a])):
+            checks += 1
+            r_bad = visual_parity.compare_images(p_br, p_bc, eval_w=bw, eval_h=bh, critical_regions=cr_arg, locked_regions=locked_spec, state="normal")
+            if r_bad["passed"] or not r_bad["partial_coverage"]:
+                fails.append(f"W2-05 locked region spoof {lbl} was NOT blocked: {r_bad['critical_regions']}")
+        checks += 1
+        r_caught = visual_parity.compare_images(p_br, p_bc, eval_w=bw, eval_h=bh, locked_regions=locked_spec, state="normal")
+        if r_caught["passed"] or "B" not in r_caught["critical_regions"]["failed"]:
+            fails.append(f"W2-05 5x5 red badge deletion was NOT caught in locked region B: {r_caught['critical_regions']}")
+        checks += 1
+        r_good = visual_parity.compare_images(p_br, p_br, eval_w=bw, eval_h=bh, locked_regions=locked_spec, state="normal")
+        if not r_good["passed"] or r_good["partial_coverage"] or r_good["coverage_mode"] != "locked":
+            fails.append(f"W2-05 identical locked [A,B] frame failed: {r_good}")
+
         # 3) Profile resolver baseline + 3 fault injections
         proj = os.path.join(tmp, "proj")
         os.makedirs(os.path.join(proj, "Docs", "Current"), exist_ok=True)
